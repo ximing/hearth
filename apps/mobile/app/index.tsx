@@ -552,34 +552,22 @@ function Home({
           ] as const
         ).map(([key, text, Icon]) => {
           const active = screen === key;
+          const color = active ? c.warm : c.soft;
           return (
             <Pressable
               key={key}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
               onPress={() => (key === "settings" ? settings() : setScreen(key))}
-              style={[s.center, { gap: 4, flex: 1, paddingVertical: 3 }]}
+              style={({ pressed }) => [
+                s.center,
+                { flex: 1, minHeight: 56, gap: 5, opacity: pressed ? 0.65 : 1 },
+              ]}
             >
-              <View
-                style={[
-                  s.center,
-                  {
-                    width: 56,
-                    height: 29,
-                    borderRadius: 20,
-                    backgroundColor: active ? c.light : "transparent",
-                  },
-                ]}
-              >
-                <Icon
-                  color={active ? c.warm : c.soft}
-                  size={21}
-                  strokeWidth={active ? 2.2 : 1.7}
-                />
-              </View>
+              <Icon color={color} size={23} strokeWidth={active ? 2.3 : 1.7} />
               <Text
                 style={{
-                  color: active ? c.warm : c.soft,
+                  color,
                   fontSize: 12,
                   fontWeight: active ? "700" : "400",
                 }}
