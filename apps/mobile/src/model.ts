@@ -75,7 +75,22 @@ export type Local = Draft & {
   uri: string;
   state: "recording" | "pending" | "recovered" | "deleting";
   attempted?: boolean;
+  cloudMissing?: boolean;
+  native?: boolean;
+  gap?: boolean;
+  parts?: number;
+  md5?: string;
+  sizeBytes?: number;
 };
+export function savedDuration(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  if (!seconds) return ms > 0 ? "不到 1 秒" : "时长待核实";
+  return (
+    (seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : "") +
+    (seconds % 60) +
+    " 秒"
+  );
+}
 export function clock(seconds: number) {
   const n = Math.max(0, Math.floor(seconds));
   return [Math.floor(n / 60), n % 60]

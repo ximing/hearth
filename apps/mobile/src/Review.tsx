@@ -36,10 +36,10 @@ import {
   canMove,
   moveNotice,
   statusText,
-  fallbackNotice,
+  recoveryScope,
   type Space,
 } from "./sharing";
-import { remove, send } from "./outbox";
+import { remove, type Transfer } from "./outbox";
 import {
   clock,
   when,
@@ -60,10 +60,11 @@ type Props = {
   userId: string;
   spaces: Spaces;
   fallbackPrivate: boolean;
-  onFallback: () => void;
+
   members: Member[];
   local?: Local;
-  busy: boolean;
+  transfer?: Transfer;
+  submit: (ms?: number) => void;
   back: () => void;
   changed: () => void;
   settings: (initial: "family" | "ai" | "speech" | "space") => void;
@@ -87,10 +88,11 @@ export default function Review({
   userId,
   spaces,
   fallbackPrivate,
-  onFallback,
+
   members,
   local,
-  busy,
+  transfer,
+  submit,
   back,
   changed,
   settings,
@@ -98,6 +100,7 @@ export default function Review({
   const [record, setRecord] = useState<Detail | null>(
     local ? localDetail(local) : null,
   );
+  const busy = !!transfer && transfer.stage !== "error";
   const [moving, setMoving] = useState(false);
   const readOnly = !!record?.readOnly;
   const [error, setError] = useState("");
@@ -308,6 +311,35 @@ export default function Review({
       );
     });
   }
+  function uploadLocal() {
+    if (!local || busy || doing) return;
+    if (local.state !== "recovered") {
+      submit();
+      return;
+    }
+    const duration = Math.round(audio.duration * 1000);
+    if (!(duration > 0)) {
+      prompt(
+        "无法读取旧录音",
+        "先前的录音没有正常结束，可能无法回听。原件会继续保留，除非你选择删除。",
+      );
+      return;
+    }
+    void act(async () => {
+      const spacesAtUpload = local.spaceId
+        ? await api<Space[]>("/api/spaces")
+        : [];
+      prompt(
+        local.cloudMissing ? "重新上传到个人空间？" : "确认上传找回的录音？",
+        recoveryScope(local, spacesAtUpload) +
+          " 请确认所有在场人同意上传和处理。",
+        [
+          { text: "留在本机", style: "cancel" },
+          { text: "确认上传", onPress: () => submit(duration) },
+        ],
+      );
+    });
+  }
   function discard() {
     if (readOnly || !record || lock.current) return;
     prompt("删除这次对话？", "原声、转写和总结都会删除。删除后无法恢复。", [
@@ -435,6 +467,16 @@ export default function Review({
             <View style={s.grow}>
               <Text style={[s.body, s.bold, { color: c.green }]}>{status}</Text>
               {!!record.error && <Text style={s.note}>{record.error}</Text>}
+              {local?.state === "recovered" && (
+                <Text style={s.note}>
+                  {local.cloudMissing
+                    ? "云端找不到原会话，可能已在其他设备删除。不会自动上传，确认后仅存入个人空间。"
+                    : "旧版录音仅保存在本机，无法回听时会保留原件。"}
+                </Text>
+              )}
+              {transfer?.stage === "error" && (
+                <Text style={{ color: c.warm }}>{transfer.message}</Text>
+              )}
               {!!updating && !local && (
                 <Text style={s.note}>
                   {record.status === "uploading"
@@ -455,22 +497,7 @@ export default function Review({
                       ? "确认上传"
                       : "补传"
                 }
-                onPress={() => {
-                  if (busy) return;
-                  void act(async () => {
-                    if (local.state === "recovered" && !(audio.duration > 0))
-                      throw new RequestError(400, "录音未完整保存，无法上传。");
-                    const result = await send(
-                      userId,
-                      id,
-                      local.state === "recovered"
-                        ? Math.round(audio.duration * 1000)
-                        : undefined,
-                    );
-                    if (fallbackNotice(local, result)) onFallback();
-                    changed();
-                  });
-                }}
+                onPress={uploadLocal}
               />
             ) : (
               !readOnly &&
@@ -736,7 +763,7 @@ export default function Review({
         onBack={back}
         title="这次围炉"
         right={
-          record && !readOnly ? (
+          record && !readOnly && !busy ? (
             <IconButton icon={Trash2} label="删除对话" onPress={discard} />
           ) : undefined
         }

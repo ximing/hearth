@@ -1,0 +1,16 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'plus.aimo.hearth.tone'
+
+version = '1.0.0'
+
+android {
+  defaultConfig {
+    versionName '1.0.0'
+    versionCode 1
+  }
+  namespace 'plus.aimo.hearth.tone'
+}

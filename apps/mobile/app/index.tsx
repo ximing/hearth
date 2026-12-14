@@ -25,9 +25,10 @@ import {
   Timer,
 } from "lucide-react-native";
 import { useScreenDialog } from "../src/Dialog";
-import { Account, api, message } from "../src/api";
+import { Account, api, message, RequestError, assertOwner } from "../src/api";
 import {
   destinations,
+  savedDuration,
   timeline,
   labels,
   clock,
@@ -47,7 +48,14 @@ import {
   statusText,
   filtered,
 } from "../src/sharing";
-import { entries, send } from "../src/outbox";
+import {
+  entries,
+  send,
+  recordingError,
+  exportBusy,
+  type Transfer,
+} from "../src/outbox";
+import { LocalReview, transferLabel } from "../src/LocalReview";
 import { Breath, Button, Fire, Landscape, QuietLink, c, s } from "../src/ui";
 import { Ritual, Setup } from "../src/Ritual";
 import Settings from "../src/Settings";
@@ -186,7 +194,11 @@ function Home({
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [offline, setOffline] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [transfers, setTransfers] = useState<
+    Record<string, Transfer | undefined>
+  >({});
+  const inFlight = useRef(new Set<string>());
+  const held = useRef(new Set<string>());
   const [syncIssue, setSyncIssue] = useState("");
   const spaces = useSpaces(user.id);
   const [all, setAll] = useState(false);
@@ -206,16 +218,25 @@ function Home({
   const first = useRef(true);
   const current = useRef(screen);
   current.current = screen;
+  const localSeq = useRef(0);
   const localList = async () => {
+    const sequence = ++localSeq.current;
     const rows = await entries(user.id, first.current);
     first.current = false;
-    setLocal(rows);
+    if (sequence === localSeq.current && current.current !== "ritual")
+      setLocal(rows);
     return rows;
   };
+  const refreshLocal = () =>
+    void localList().catch((e) =>
+      setSyncIssue(recordingError(e, "暂时无法检查本机录音，请稍后重试。")),
+    );
   const cloudList = async () => {
     const req = ++latestList.current;
     try {
+      assertOwner(user.id);
       const records = await api<Conversation[]>("/api/conversations?shared=1");
+      assertOwner(user.id);
       if (req !== latestList.current) return;
       setRemote(records);
       setOffline(false);
@@ -225,13 +246,66 @@ function Home({
       setOffline(true);
     }
   };
+  const submit = async (row: Local, confirmedDuration?: number) => {
+    const { id } = row;
+    if (inFlight.current.has(id)) return;
+    inFlight.current.add(id);
+    held.current.delete(id);
+    const notify = (next?: Transfer) => {
+      if (next?.stage === "upload" && row.state === "recovered") {
+        setLocal((rows) =>
+          rows.map((r) =>
+            r.id === id ? { ...r, state: "pending", attempted: true } : r,
+          ),
+        );
+      }
+      setTransfers((old) => {
+        const prior = old[id];
+        if (
+          next?.stage === "export" &&
+          prior?.stage === "export" &&
+          Math.floor(next.fraction * 100) === Math.floor(prior.fraction * 100)
+        )
+          return old;
+        return { ...old, [id]: next };
+      });
+    };
+    notify({ stage: "checking" });
+    try {
+      const result = await send(
+        user.id,
+        id,
+        confirmedDuration,
+        notify,
+        !!row.cloudMissing && !!confirmedDuration,
+      );
+      if (fallbackNotice(row, result)) fallback(id);
+      notify();
+      if (result) {
+        latestList.current++;
+        setRemote((old) => [result, ...old.filter((r) => r.id !== id)]);
+      }
+    } catch (e) {
+      const manual = e instanceof RequestError && e.status === 422;
+      if (manual) held.current.add(id);
+      const reason = message(e);
+      notify({ stage: "error", message: reason, manual });
+      return reason;
+    } finally {
+      inFlight.current.delete(id);
+      refreshLocal();
+    }
+  };
+  const preparingCapture = () =>
+    current.current === "ritual" || current.current === "setup";
   const sync = async (manual = false) => {
     if (working.current || current.current === "ritual") return;
     working.current = true;
     if (manual) setLoading(true);
     try {
       const rows = await localList();
-      await Promise.all([
+      assertOwner(user.id);
+      const network = Promise.all([
         cloudList(),
         api<Member[]>("/api/members")
           .then(setMembers)
@@ -242,23 +316,21 @@ function Home({
       ]);
       let issue = "";
       for (const r of rows) {
+        if (preparingCapture() || AppState.currentState !== "active") break;
         if (!["pending", "deleting"].includes(r.state)) continue;
-        setBusy(true);
-        try {
-          const result = await send(user.id, r.id);
-          if (fallbackNotice(r, result)) fallback(r.id);
-        } catch (e) {
-          issue = message(e);
-        }
-        await localList();
-        await cloudList();
+        if (!manual && held.current.has(r.id) && r.state !== "deleting")
+          continue;
+        const problem = await submit(r);
+        if (problem) issue = problem;
       }
+      await network;
+      if (rows.some((r) => r.state === "deleting" || r.state === "pending"))
+        void cloudList();
       setSyncIssue(issue);
       if (manual && issue) showDialog("等待同步", issue);
-    } catch {
-      setOffline(true);
+    } catch (e) {
+      setSyncIssue(recordingError(e, "暂时无法检查本机录音，请下拉重试。"));
     } finally {
-      setBusy(false);
       working.current = false;
       setLoading(false);
     }
@@ -323,6 +395,15 @@ function Home({
     : list.filter((row) =>
         (row.title + when(row.startedAt)).includes(query.trim()),
       );
+  const exporting = exportBusy(transfers);
+  const selectedLocal = local.find((r) => r.id === detail);
+  const transfer = transfers[detail];
+  const backups = local.filter(
+    (row) =>
+      row.state === "recovered" ||
+      (row.state === "pending" &&
+        (row.gap || transfers[row.id]?.stage === "error")),
+  );
   if (screen === "setup")
     return (
       <Setup
@@ -340,6 +421,10 @@ function Home({
         }}
         back={() => setScreen("home")}
         begin={(data, auto) => {
+          if (exporting) {
+            showDialog("正在导出上一场", "请等本机导出完成后再开始录音。");
+            return;
+          }
           setDraft({
             draft: data,
             auto,
@@ -356,8 +441,26 @@ function Home({
         {...draft}
         back={() => setScreen("home")}
         onSaved={(r) => {
+          localSeq.current++;
+          if (r.state === "pending" && AppState.currentState === "active")
+            void submit(r);
           setLocal((old) => [r, ...old.filter((v) => v.id !== r.id)]);
           open(r.id);
+        }}
+      />
+    );
+  if (screen === "review" && selectedLocal?.native)
+    return (
+      <LocalReview
+        key={detail}
+        userId={user.id}
+        row={selectedLocal}
+        transfer={transfer}
+        submit={(duration) => void submit(selectedLocal, duration)}
+        back={() => setScreen(previous)}
+        changed={() => {
+          refreshLocal();
+          void cloudList();
         }}
       />
     );
@@ -368,14 +471,14 @@ function Home({
         id={detail}
         spaces={spaces}
         fallbackPrivate={privateFallback.includes(detail)}
-        onFallback={() => fallback(detail)}
         userId={user.id}
         members={members}
-        local={local.find((r) => r.id === detail)}
-        busy={busy}
+        local={selectedLocal}
+        submit={(ms) => selectedLocal && void submit(selectedLocal, ms)}
+        transfer={transfer}
         back={() => setScreen(previous)}
         changed={() => {
-          void localList();
+          refreshLocal();
           void cloudList();
         }}
         settings={settings}
@@ -423,6 +526,35 @@ function Home({
                 </Text>
               </View>
               <SpaceSwitch spaces={spaces} manage={() => settings("space")} />
+              {backups.map((row) => (
+                <Pressable
+                  accessibilityRole="button"
+                  key={row.id}
+                  style={[s.card, s.row, { backgroundColor: c.light }]}
+                  onPress={() => open(row.id)}
+                >
+                  <LockKeyhole size={18} color={c.warm} />
+                  <View style={s.grow}>
+                    <Text style={[s.body, s.bold]}>
+                      {row.state === "recovered" ? "本机找回 " : "本机保留 "}
+                      {savedDuration(row.durationMs)}
+                    </Text>
+                    <Text style={s.note} numberOfLines={1}>
+                      {row.title} · {when(row.startedAt)}
+                    </Text>
+                    <Text style={s.note}>
+                      {row.cloudMissing
+                        ? "云端找不到原会话，已停止自动上传"
+                        : row.gap
+                          ? "原声有缺口，可分段试听"
+                          : row.state === "recovered"
+                            ? "仅保存在这台设备，点此回听并确认"
+                            : "尚未同步完成，点此检查"}
+                    </Text>
+                  </View>
+                  <ChevronRight size={18} color={c.warm} />
+                </Pressable>
+              ))}
               <View
                 style={{
                   backgroundColor: "#F4EDDF",
@@ -443,7 +575,8 @@ function Home({
                   <Landscape height={186} />
                 </Breath>
                 <Button
-                  label="开始一次围炉"
+                  label={exporting ? "上一场正在导出…" : "开始一次围炉"}
+                  disabled={exporting}
                   icon={Timer}
                   onPress={() => {
                     setSetupDraft(undefined);
@@ -507,10 +640,10 @@ function Home({
           )}
           {offline && (
             <Text style={[s.note, { color: c.warm }]}>
-              暂时连不上云端。你仍可以录音，联网后会补传。
+              暂时连不上云端。正常保存的录音会在联网后补传，找回的录音需手动确认。
             </Text>
           )}
-          {!!syncIssue && !offline && (
+          {!!syncIssue && (
             <Text style={[s.note, { color: c.warm }]}>
               同步未完成。{syncIssue} 下拉可重试。
             </Text>
@@ -593,7 +726,7 @@ function Home({
                       <Text style={s.note}>
                         {clock(row.durationMs / 1000)} ·{" "}
                         {pending
-                          ? "保存在本机"
+                          ? transferLabel(pending, transfers[pending.id])
                           : statusText(row, labels[row.status])}
                       </Text>
                     </View>

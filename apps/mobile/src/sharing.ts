@@ -87,3 +87,11 @@ export function filtered(
 ) {
   return all ? rows : rows.filter((row) => (row.spaceId ?? null) === spaceId);
 }
+
+export function recoveryScope(item: Pick<Draft, "spaceId">, spaces: Space[]) {
+  if (!item.spaceId) return audience(snapshot(null));
+  const original = matchingSpace(spaces, item.spaceId);
+  return original
+    ? audience(snapshot(original))
+    : "原共同空间已失效，会改存个人空间，仅自己可见。";
+}

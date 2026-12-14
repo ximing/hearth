@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   audience,
+  recoveryScope,
   canMove,
   cleanCode,
   displayCode,
@@ -87,4 +88,14 @@ describe("space privacy", () => {
     expect(validCode("0".repeat(16))).toBe(false);
     expect(validCode("LOST")).toBe(false);
   });
+});
+
+it("reconfirms a recovered recording against only its original space and the current audience", () => {
+  expect(
+    recoveryScope({ spaceId: "one" }, [{ ...shared, partnerName: "月" }]),
+  ).toContain("月");
+  expect(
+    recoveryScope({ spaceId: "one" }, [{ ...shared, id: "two" }]),
+  ).toContain("已失效");
+  expect(recoveryScope({}, [shared])).toContain("仅自己");
 });

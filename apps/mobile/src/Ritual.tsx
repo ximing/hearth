@@ -18,11 +18,13 @@ import {
   setAudioModeAsync,
   useAudioPlayer,
   useAudioRecorder,
-  useAudioRecorderState,
+  type AudioRecorder,
 } from "expo-audio";
 import { useKeepAwake } from "expo-keep-awake";
 import { randomUUID } from "expo-crypto";
 import {
+  Bell,
+  BellOff,
   Check,
   ChevronRight,
   CircleCheck,
@@ -46,10 +48,13 @@ import {
   type Services,
 } from "./model";
 import { showDialog, dismissDialog, useScreenDialog } from "./Dialog";
-import { api } from "./api";
+import { api, assertOwner } from "./api";
+import { recorder, type CaptureStatus } from "../modules/hearth-recorder";
 import { SpaceSwitch, type Spaces } from "./Space";
 import { audience, matchingSpace, type Space, snapshot } from "./sharing";
-import { journal, persist } from "./outbox";
+import { journal, persist, recordingError } from "./outbox";
+import { useReminder } from "./useReminder";
+import { RECORDING_LIMIT_MS } from "./reminder";
 
 export function Setup({
   spaces,
@@ -204,6 +209,9 @@ export function Setup({
             {audience(visibleTo)}
           </Text>
           <Text style={s.note}>{destinations(services)}</Text>
+          <Text style={s.note}>
+            录音每满 10 分钟会轻声提醒，外放可能录入原声，可在录音页关闭。
+          </Text>
           <Pressable
             disabled={busy}
             accessibilityRole="checkbox"
@@ -267,14 +275,51 @@ type Props = {
   back: () => void;
   onSaved: (record: Local) => void;
 };
-export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
+export function Ritual(props: Props) {
+  return recorder.available ? (
+    <RitualBody {...props} />
+  ) : (
+    <LegacyRitual {...props} />
+  );
+}
+// Only create the Expo recorder on platforms without native PCM capture.
+function LegacyRitual(props: Props) {
+  const legacy = useAudioRecorder(options);
+  return <RitualBody {...props} legacy={legacy} />;
+}
+function RitualBody({
+  userId,
+  draft,
+  auto,
+  notice,
+  back,
+  onSaved,
+  legacy,
+}: Props & { legacy?: AudioRecorder }) {
   useKeepAwake();
   const until = useRef(Date.now() + 600000);
   const [left, setLeft] = useState(600);
   const [stage, setStage] = useState<Phase>("waiting");
   const prompt = useScreenDialog();
   const phase = useRef<Phase>("waiting");
+  const reminder = useReminder(userId);
+  const [duration, setDuration] = useState(0);
+  const [saved, setSaved] = useState(0);
+  const lastMs = useRef(0);
+  const synced = useRef(0);
+  const revision = useRef(0);
+  const foreground = useRef(0);
+  const toggling = useRef(false);
+  const [switching, setSwitching] = useState(false);
+  const [retrySave, setRetrySave] = useState(false);
+  const stoppedWithError = useRef(false);
+  const polling = useRef(false);
   function change(next: Phase) {
+    revision.current++;
+    if (next === "recording" && item.current && phase.current !== "recording") {
+      reminder.start(item.current.id, () => lastMs.current);
+    } else if (phase.current === "recording" && next !== "recording")
+      reminder.stop();
     phase.current = next;
     setStage(next);
   }
@@ -286,18 +331,69 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const item = useRef<Local | null>(null);
   const bell = useAudioPlayer(require("../assets/chime.wav"));
-  const recorder = useAudioRecorder(options, (event) => {
-    if (
-      event.hasError &&
-      item.current &&
-      ["recording", "paused"].includes(phase.current)
-    )
-      void finish(true);
-  });
-  const status = useAudioRecorderState(recorder, 150);
+  useEffect(() => {
+    if (!legacy) return;
+    const sub = legacy.addListener("recordingStatusUpdate", (event) => {
+      if (event.hasError) void finish(true, "录音器已中断。");
+    });
+    return () => sub.remove();
+  }, [legacy]);
   const [levels, setLevels] = useState<number[]>(Array(39).fill(0));
   const size = Math.min(294, useWindowDimensions().width - 80);
 
+  function updateTime(ms: number, savedMs = 0) {
+    lastMs.current = ms;
+    synced.current = savedMs;
+    setDuration(ms);
+    setSaved(savedMs);
+  }
+  function apply(state: CaptureStatus) {
+    if (
+      !mounted.current ||
+      state.id !== item.current?.id ||
+      phase.current === "saving"
+    )
+      return;
+    updateTime(state.durationMs, state.savedMs);
+    if (
+      state.state === "interrupted" ||
+      state.state === "limit" ||
+      state.durationMs >= RECORDING_LIMIT_MS
+    ) {
+      void finish(state.state === "interrupted", state.warning || "");
+      return;
+    }
+    if (state.state === "paused") {
+      change("paused");
+      setWarning(state.warning || "录音已暂停，请确认后继续。");
+      return;
+    }
+    if (AppState.currentState !== "active") return;
+    if (phase.current !== "recording") change("recording");
+    setWarning(
+      state.warning ||
+        (!legacy && state.durationMs - state.savedMs > 3000
+          ? "本机写入有延迟，正在检查存储。"
+          : ""),
+    );
+    if (reminder.sample(state.durationMs) && !legacy)
+      void recorder.noteReminder(userId, state.id).catch(() => {});
+    setLevels((old) => [
+      ...old.slice(1),
+      Math.min(1, Math.max(0, (state.metering + 60) / 54)),
+    ]);
+  }
+  function legacyStatus(id: string): CaptureStatus {
+    const info = legacy!.getStatus();
+    return {
+      id,
+      state: info.isRecording ? "recording" : "paused",
+      durationMs: info.durationMillis,
+      savedMs: 0,
+      metering: info.metering ?? -60,
+      warning: null,
+    };
+  }
   async function record(automatic = false) {
     if (!["ready", "ringing"].includes(phase.current)) return;
     change("starting");
@@ -316,95 +412,245 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
         change("ready");
         return;
       }
-      await setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
-        shouldPlayInBackground: false,
-      });
-      if (!mounted.current) return;
-      if (!recorder.getStatus().canRecord) {
-        try {
-          await recorder.prepareToRecordAsync();
-        } catch {
-          await recorder.prepareToRecordAsync({
-            ...options,
-            sampleRate: 48000,
-          });
+      const epoch = foreground.current;
+      if (legacy) {
+        await setAudioModeAsync({
+          allowsRecording: true,
+          playsInSilentMode: true,
+          shouldPlayInBackground: false,
+        });
+        if (!mounted.current) return;
+        if (!legacy.getStatus().canRecord) {
+          try {
+            await legacy.prepareToRecordAsync();
+          } catch {
+            await legacy.prepareToRecordAsync({
+              ...options,
+              sampleRate: 48000,
+            });
+          }
         }
+        if (!legacy.uri) throw Error();
       }
-      const uri = recorder.uri;
-      if (!uri) throw Error();
-      const entry: Local = {
+      const identity = {
         ...draft,
         id: randomUUID(),
-        uri,
-        state: "recording",
-        durationMs: 0,
         startedAt: new Date().toISOString(),
       };
-      await journal(userId, entry);
+      const entry: Local = {
+        ...identity,
+        uri: legacy?.uri ?? "",
+        state: "recording",
+        durationMs: 0,
+      };
+      if (legacy) await journal(userId, entry);
       if (!mounted.current) return;
       if (
         AppState.currentState !== "active" ||
+        foreground.current !== epoch ||
         (automatic && !canAuto.current)
       ) {
         setWarning("准备时离开了应用，请重新确认。");
         change("ready");
         return;
       }
-      recorder.record();
+      assertOwner(userId);
+      let state: CaptureStatus;
+      if (legacy) {
+        legacy.record();
+        state = legacyStatus(entry.id);
+      } else {
+        state = await recorder.start(userId, identity);
+        if (!mounted.current) {
+          await recorder.stop(userId, entry.id, true).catch(() => {});
+          return;
+        }
+      }
       item.current = entry;
-      setWarning("");
-      change("recording");
-    } catch {
-      setWarning("无法启动录音。请检查麦克风权限和剩余空间后再试。");
+      if (foreground.current !== epoch || AppState.currentState !== "active") {
+        change("paused");
+        await pauseForBackground(entry.id);
+        return;
+      }
+      apply(state);
+    } catch (e) {
+      if (!mounted.current) return;
+      setWarning(
+        recordingError(e, "无法启动录音。请检查麦克风权限和剩余空间后再试。"),
+      );
       change("ready");
     }
   }
-  async function finish(interrupted = false) {
-    if (!item.current || !["recording", "paused"].includes(phase.current))
+  async function finish(interrupted = false, reason = "") {
+    const entry = item.current;
+    if (!entry || !["recording", "paused", "starting"].includes(phase.current))
       return;
     dismissDialog();
     change("saving");
-    let ms = status.durationMillis;
     try {
-      ms = Math.max(ms, recorder.getStatus().durationMillis);
-      await recorder.stop();
-    } catch {
-      interrupted = true;
-    }
-    try {
-      const stored = await persist(
-        userId,
-        { ...item.current, durationMs: Math.max(1, ms) },
-        interrupted,
-      );
-      if (interrupted)
-        showDialog("录音中断", "已保留本机录音，请先回听确认是否完整。");
+      let stored: Local;
+      if (!legacy) {
+        try {
+          stored = await recorder.stop(
+            userId,
+            entry.id,
+            interrupted || stoppedWithError.current,
+          );
+        } catch (e) {
+          const existing = await recorder
+            .get(userId, entry.id)
+            .catch(() => null);
+          if (!existing) {
+            const active = await recorder
+              .status(userId, entry.id)
+              .catch(() => undefined);
+            if (active === null && mounted.current) {
+              item.current = null;
+              showDialog(
+                "录音已停止",
+                recordingError(e, "暂时无法核验录音，请稍后在首页重新检查。"),
+              );
+              back();
+              return;
+            }
+            throw e;
+          }
+          stored = existing;
+        }
+      } else {
+        let ms = lastMs.current;
+        try {
+          ms = Math.max(ms, legacy.getStatus().durationMillis);
+          await legacy.stop();
+        } catch {
+          interrupted = true;
+        }
+        stored = await persist(
+          userId,
+          { ...entry, durationMs: Math.max(1, ms) },
+          interrupted,
+        );
+      }
+      if (!mounted.current) return;
+      item.current = null;
+      if (!stored) {
+        showDialog(
+          "录音已停止",
+          "没有找到可保存的完整声音，请回到首页重新检查。",
+        );
+        back();
+        return;
+      }
+      if (stored.state === "recovered" || reason)
+        showDialog(
+          stored.state === "recovered" ? "录音中断" : "录音已结束",
+          (reason || "已保留本机录音。") +
+            (stored.state === "recovered" ? "请回听并确认后再上传。" : ""),
+        );
       onSaved(stored);
-    } catch {
-      showDialog(
-        "暂时无法保存",
-        "请检查剩余空间后重新打开应用，尝试恢复原声。",
+    } catch (e) {
+      if (!mounted.current) return;
+      stoppedWithError.current = true;
+      setRetrySave(true);
+      change("paused");
+      setWarning(
+        recordingError(e, "暂时无法完成保存。请检查可用空间并重试。") +
+          " 已确认保存至 " +
+          clock(synced.current / 1000) +
+          "。",
       );
-      back();
     }
   }
-  function toggle() {
+  async function pauseForBackground(id: string) {
     try {
-      if (phase.current === "paused" && AppState.currentState === "active") {
-        recorder.record();
-        change("recording");
-        setWarning("");
-      } else if (phase.current === "recording") {
-        recorder.pause();
-        change("paused");
+      if (legacy) {
+        if (legacy.getStatus().isRecording) legacy.pause();
+      } else {
+        const state = await recorder.pause(userId, id);
+        if (mounted.current && phase.current === "paused" && !toggling.current)
+          apply(state);
       }
     } catch {
-      void finish(true);
+      if (mounted.current && phase.current === "paused" && !toggling.current)
+        void finish(true, "无法确认录音状态，已停止采集。");
+    }
+  }
+  async function toggle() {
+    const entry = item.current;
+    if (
+      !entry ||
+      toggling.current ||
+      AppState.currentState !== "active" ||
+      !["recording", "paused"].includes(phase.current)
+    )
+      return;
+    const resume = phase.current === "paused";
+    const seq = ++revision.current;
+    const epoch = foreground.current;
+    toggling.current = true;
+    setSwitching(true);
+    try {
+      let state: CaptureStatus;
+      if (legacy) {
+        if (resume) legacy.record();
+        else legacy.pause();
+        state = legacyStatus(entry.id);
+      } else
+        state = await (resume
+          ? recorder.resume(userId, entry.id)
+          : recorder.pause(userId, entry.id));
+      if (!mounted.current) return;
+      if (epoch !== foreground.current || AppState.currentState !== "active") {
+        if (state.state === "recording") await pauseForBackground(entry.id);
+        else if (state.state === "interrupted" || state.state === "limit")
+          apply(state);
+        else updateTime(state.durationMs, state.savedMs);
+        return;
+      }
+      if (seq === revision.current) {
+        apply(state);
+        if (!resume && state.state === "paused" && !state.warning)
+          setWarning("");
+      }
+    } catch (e) {
+      if (mounted.current && seq === revision.current)
+        void finish(true, recordingError(e, "无法继续录音。"));
+    } finally {
+      toggling.current = false;
+      if (mounted.current) setSwitching(false);
+    }
+  }
+  async function poll() {
+    const entry = item.current;
+    if (
+      !entry ||
+      polling.current ||
+      toggling.current ||
+      phase.current !== "recording"
+    )
+      return;
+    const seq = revision.current;
+    polling.current = true;
+    try {
+      const state = legacy
+        ? legacyStatus(entry.id)
+        : await recorder.status(userId, entry.id);
+      if (seq !== revision.current || !mounted.current) return;
+      if (!state) void finish(true, "录音意外中断。");
+      else apply(state);
+    } catch (e) {
+      if (seq === revision.current && mounted.current)
+        void finish(true, recordingError(e, "录音状态异常。"));
+    } finally {
+      polling.current = false;
     }
   }
   const leave = () => {
+    if (toggling.current) return;
+    if (retrySave) {
+      void finish(true);
+      return;
+    }
     if (["recording", "paused"].includes(phase.current)) {
       prompt("结束这次对话？", "已录内容会保存在本机。", [
         { text: "继续", style: "cancel" },
@@ -460,49 +706,34 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
       leaveRef.current();
       return true;
     });
+    const monitor = setInterval(() => void poll(), 150);
     const listener = AppState.addEventListener("change", (next) => {
-      if (
-        next === "active" &&
-        phase.current === "recording" &&
-        !recorder.getStatus().isRecording
-      ) {
+      if (next === "active") {
+        void poll();
+        return;
+      }
+      foreground.current++;
+      canAuto.current = false;
+      if (phase.current === "recording" && item.current) {
         change("paused");
-        setWarning("录音已暂停，请确认后继续。");
-      }
-      if (next !== "active") {
-        canAuto.current = false;
-        if (phase.current === "recording") {
-          try {
-            if (recorder.getStatus().isRecording) recorder.pause();
-          } catch {}
-          change("paused");
-          setWarning("已离开前台，录音暂停。请确认后继续。");
-        } else if (phase.current === "waiting")
-          setWarning("离开过前台，计时结束后请手动确认。");
-      }
+        setWarning("已离开前台，录音暂停。请确认后继续。");
+        void pauseForBackground(item.current.id);
+      } else if (phase.current === "waiting")
+        setWarning("离开过前台，计时结束后请手动确认。");
     });
     return () => {
       mounted.current = false;
+      revision.current++;
+      clearInterval(monitor);
       clearInterval(interval);
       clearTimeout(timer.current);
       listener.remove();
       navigation.remove();
       Vibration.cancel();
+      if (!legacy && item.current && phase.current !== "saving")
+        void recorder.stop(userId, item.current.id, true).catch(() => {});
     };
   }, []);
-  useEffect(() => {
-    if (stage !== "recording") return;
-    if (status.isRecording) {
-      setLevels((old) => [
-        ...old.slice(1),
-        Math.min(1, Math.max(0, ((status.metering ?? -60) + 60) / 54)),
-      ]);
-    } else if (status.durationMillis > 0) {
-      change("paused");
-      setWarning("录音已暂停，请确认后继续。");
-    }
-    if (status.durationMillis >= 5 * 3600 * 1000) void finish();
-  }, [status]);
   const capture = ["recording", "paused", "saving"].includes(stage);
   const waiting = stage === "waiting";
   const paused = stage === "paused";
@@ -553,20 +784,36 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
               }}
             />
             <Text style={[s.body, { color: paused ? c.soft : c.warm }]}>
-              {paused ? "已暂停" : stage === "saving" ? "保存中" : "正在录音"}
+              {paused
+                ? "已暂停"
+                : stage === "saving"
+                  ? "保存中"
+                  : reminder.minutes
+                    ? "已聊 " + reminder.minutes + " 分钟"
+                    : "正在录音"}
             </Text>
           </View>
           <Text style={[s.time, { fontSize: 63, letterSpacing: 1 }]}>
-            {clock(status.durationMillis / 1000)}
+            {clock(duration / 1000)}
           </Text>
+          {!legacy && (
+            <Text
+              style={[
+                s.note,
+                { color: c.green, fontVariant: ["tabular-nums"] },
+              ]}
+            >
+              本机已保存至 {clock(saved / 1000)}
+            </Text>
+          )}
           <View
-            style={[s.row, s.center, { gap: 4, height: 94, width: "100%" }]}
+            style={[s.row, s.center, { gap: 4, height: 78, width: "100%" }]}
           >
             {levels.map((n, i) => (
               <View
                 key={i}
                 style={{
-                  height: 4 + 84 * n,
+                  height: 4 + 72 * n,
                   width: 3,
                   borderRadius: 2,
                   backgroundColor: paused ? c.line : c.warm,
@@ -575,6 +822,37 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
               />
             ))}
           </View>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityLabel="录音每 10 分钟提示音"
+            accessibilityState={{ checked: !!reminder.sound }}
+            disabled={stage === "saving" || reminder.sound === null}
+            onPress={reminder.toggle}
+            hitSlop={5}
+            style={({ pressed }) => [
+              s.row,
+              {
+                gap: 6,
+                minHeight: 36,
+                borderRadius: 18,
+                paddingHorizontal: 14,
+                backgroundColor: reminder.sound ? c.leaf : c.faint,
+                opacity: pressed ? 0.68 : 1,
+              },
+            ]}
+          >
+            {reminder.sound ? (
+              <Bell size={15} color={c.green} />
+            ) : (
+              <BellOff size={15} color={c.soft} />
+            )}
+            <Text
+              style={[s.note, { color: reminder.sound ? c.green : c.soft }]}
+            >
+              每 10 分钟提示音 ·{" "}
+              {reminder.sound === null ? "…" : reminder.sound ? "开" : "关"}
+            </Text>
+          </Pressable>
         </View>
       ) : (
         <View style={[s.center, { width: size, height: size }]}>
@@ -661,15 +939,15 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
                 style={s.grow}
                 quiet
                 label={paused ? "继续" : "暂停"}
-                disabled={stage === "saving"}
+                disabled={stage === "saving" || switching || retrySave}
                 icon={paused ? CirclePlay : CirclePause}
                 onPress={toggle}
               />
               <Button
                 style={s.grow}
                 loading={stage === "saving"}
-                label="结束保存"
-                disabled={status.durationMillis < 1000 && stage !== "paused"}
+                label={retrySave ? "重试保存" : "结束保存"}
+                disabled={switching || (duration < 1000 && stage !== "paused")}
                 icon={Square}
                 onPress={() => leave()}
               />
