@@ -1,0 +1,11 @@
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!patches/*.patch
+!apps/mobile/package.json
+!apps/server/package.json
+!apps/server/tsconfig.json
+!apps/server/src/**/*.ts
+!apps/server/src/*.ts
+!deploy/health.cjs

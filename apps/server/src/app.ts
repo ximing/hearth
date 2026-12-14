@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { timingSafeEqual } from "node:crypto";
 import Fastify from "fastify";
 import { sql } from "drizzle-orm";
 import { ZodError } from "zod";
@@ -9,7 +11,35 @@ import { registerSettings } from "./settings.js";
 import { registerConversations } from "./conversations.js";
 
 export function buildApp(db: Db, env: Config, store: Storage) {
-  const app = Fastify({ logger: false, bodyLimit: 131072 });
+  const dir = process.env.ORIGIN_DIR;
+  const token = dir ? readFileSync(dir + "/token", "utf8").trim() : "";
+  if (dir && !/^[0-9a-f]{64}$/.test(token))
+    throw Error("Invalid origin configuration");
+  const app = Fastify({
+    logger: false,
+    bodyLimit: 131072,
+    trustProxy: dir ? (_address: string, hop: number) => hop === 0 : false,
+    ...(dir
+      ? {
+          https: {
+            key: readFileSync(dir + "/tls.key"),
+            cert: readFileSync(dir + "/tls.crt"),
+          },
+        }
+      : {}),
+  });
+  if (dir) {
+    app.addHook("onRequest", async (req, reply) => {
+      const presented = req.headers["x-hearth-origin"];
+      delete req.headers["x-hearth-origin"];
+      if (
+        typeof presented !== "string" ||
+        Buffer.byteLength(presented) !== token.length ||
+        !timingSafeEqual(Buffer.from(presented), Buffer.from(token))
+      )
+        return reply.code(403).send({ code: "FORBIDDEN" });
+    });
+  }
   const key = Buffer.from(env.ENCRYPTION_KEY, "hex");
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof Fault)

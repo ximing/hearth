@@ -1,0 +1,53 @@
+name: Server
+on:
+  push:
+    branches: [main]
+    paths: ['apps/server/**', 'Dockerfile', '.dockerignore', 'deploy/**', '.github/workflows/server.yml', 'package.json', 'pnpm-*.yaml', 'patches/**']
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm install --global pnpm@10.22.0 && pnpm install --frozen-lockfile
+      - run: pnpm typecheck && pnpm test
+  docker:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: server-stable
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and smoke test
+        run: |
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/hearth-server"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image:$GITHUB_SHA" .
+          docker run --rm "$image:$GITHUB_SHA" node --input-type=module -e "await import('./apps/server/dist/app.js'); await import('./apps/server/dist/worker.js')"
+      - name: Publish tested revision
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:stable"
+          docker push "$IMAGE:stable"
