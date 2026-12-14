@@ -4,7 +4,7 @@
 
 围炉是一款 Android 家庭沟通应用。手机负责倒计时、录音和回放。服务端保存原声，按发起人的配置在会后完成转写与总结。每次对话单独确认说话人，家庭成员无需注册声纹。
 
-[下载 Android ARM64 正式版](https://github.com/ximing/hearth/releases/latest) · [服务状态](https://hearth.aimo.plus/health)
+[下载 Android ARM64 正式版](https://github.com/ximing/hearth/releases/latest) · [服务状态](https://hearth.aimo.plus/health) · [安装、验签与发布](docs/RELEASE.md)
 
 ## 使用
 
@@ -50,7 +50,7 @@ adb -s "$ANDROID_SERIAL" install -r artifacts/Hearth-debug-arm64.apk
 
 用合成 M4A 通过服务接口验证私有桶上传、听悟转写、个人百炼总结和发言人关联。63 秒样本分出两位发言人，16 秒样本只分出一位，需要手动修正单句。多人对话保存在同一条原声里，发言人标签对应时间段。没有独立音轨。回顾会舍弃缺少有效原话编号的条目，对容易混淆归属的建议保留原话，仍可能误解语义或遗漏安排。
 
-发布前还需在参与者知情同意下实测真机完整十分钟提醒、实际麦克风录制、来电中断、断网恢复上传与三人以上场景。
+尚未验证的场景包括真机完整十分钟提醒、实际麦克风录制、来电中断、断网恢复上传与三人以上场景。
 
 ### 部署注意事项
 
