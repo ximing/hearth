@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import {
+  Image,
   ActivityIndicator,
   Animated,
   Easing,
@@ -20,6 +21,7 @@ import Svg, {
   LinearGradient,
   Stop,
 } from "react-native-svg";
+import { loadPhoto } from "./api";
 import type { Member } from "./model";
 
 export const c = {
@@ -189,11 +191,44 @@ export function Avatar({
   member,
   size = 32,
   label = "?",
+  photoId = member?.photoId,
+  spaceId,
+  preview,
 }: {
   member?: Member;
+  photoId?: string | null;
+  spaceId?: string;
+  preview?: string | null;
   size?: number;
   label?: string;
 }) {
+  const [loaded, setLoaded] = React.useState<{ id: string; uri: string }>();
+  useEffect(() => {
+    if (!photoId || preview !== undefined) return;
+    let active = true;
+    void loadPhoto(photoId, member?.id, spaceId)
+      .then((uri) => {
+        if (active) setLoaded({ id: photoId, uri });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [photoId, member?.id, preview, spaceId]);
+  const uri =
+    preview !== undefined
+      ? preview
+      : loaded && loaded.id === photoId
+        ? loaded.uri
+        : undefined;
+  if (uri)
+    return (
+      <Image
+        source={{ uri }}
+        style={{ width: size, height: size, borderRadius: size / 2 }}
+        fadeDuration={0}
+      />
+    );
   return (
     <View
       style={[

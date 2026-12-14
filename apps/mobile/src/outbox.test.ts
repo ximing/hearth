@@ -72,6 +72,7 @@ describe("durable voice queue", () => {
       id: row.id,
       md5: "checksum",
       sizeBytes: 1234,
+      spaceId: null,
     });
     expect(h.upload).toHaveBeenCalledOnce();
     expect(h.files.size).toBe(0);
@@ -88,6 +89,21 @@ describe("durable voice queue", () => {
     await send("me", row.id);
     expect(h.api.mock.calls[2][2].id).toBe(row.id);
     expect(h.upload).toHaveBeenCalledOnce();
+    expect(h.files.size).toBe(0);
+  });
+  it("retries against the captured space, falling back to private after revocation", async () => {
+    await persist("me", { ...row, spaceId: "first", spaceName: "旧空间" });
+    h.api.mockRejectedValueOnce(Error("offline"));
+    await expect(send("me", row.id)).rejects.toThrow("offline");
+    h.store.set("selected-space/me", "other");
+    h.api
+      .mockResolvedValueOnce(created)
+      .mockResolvedValueOnce({ ...final, spaceId: null });
+    expect((await send("me", row.id))?.spaceId).toBeNull();
+    expect(h.api.mock.calls.slice(0, 2).map((call) => call[2].spaceId)).toEqual(
+      ["first", "first"],
+    );
+    expect(await entries("me")).toEqual([]);
     expect(h.files.size).toBe(0);
   });
   it("requires manual review of an interrupted recording", async () => {

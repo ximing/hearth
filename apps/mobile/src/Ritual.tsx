@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Alert,
   AppState,
   BackHandler,
   Linking,
@@ -46,9 +45,15 @@ import {
   type Member,
   type Services,
 } from "./model";
+import { showDialog, dismissDialog, useScreenDialog } from "./Dialog";
+import { api } from "./api";
+import { SpaceSwitch, type Spaces } from "./Space";
+import { audience, matchingSpace, type Space, snapshot } from "./sharing";
 import { journal, persist } from "./outbox";
 
 export function Setup({
+  spaces,
+  manageSpace,
   members,
   services,
   back,
@@ -56,6 +61,8 @@ export function Setup({
   family,
   initial,
 }: {
+  spaces: Spaces;
+  manageSpace: (title: string, memberIds: string[]) => void;
   initial?: Pick<Draft, "memberIds" | "title">;
   members: Member[];
   services: Services | null;
@@ -65,9 +72,24 @@ export function Setup({
 }) {
   const [selected, setSelected] = useState<string[]>(initial?.memberIds ?? []);
   const [topic, setTopic] = useState(initial?.title ?? "");
-  const openFamily = () => family(topic, selected);
-  const [approvedVersion, approve] = useState<string | null>();
-  const consent = approvedVersion === (services?.version ?? null);
+  const openFamily = () => {
+    if (!locked.current) family(topic, selected);
+  };
+  const space = spaces.active;
+  const [approvedVersion, approve] = useState<string>();
+
+  const visibleTo = snapshot(space);
+  const version = JSON.stringify([services?.version, visibleTo, selected]);
+  const consent = approvedVersion === version;
+  const alive = useRef(true);
+  const locked = useRef(false);
+  const prompt = useScreenDialog();
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const [busy, setBusy] = useState(false);
   const toggle = (id: string) =>
@@ -75,15 +97,38 @@ export function Setup({
       old.includes(id) ? old.filter((x) => x !== id) : [...old, id],
     );
   const start = async () => {
-    if (busy) return;
+    if (locked.current) return;
+    locked.current = true;
     setBusy(true);
+    if (space) {
+      const current = await api<Space[]>("/api/spaces").catch(() => null);
+      if (!alive.current) return;
+      const checked = matchingSpace(current, space.id);
+      if (
+        !checked ||
+        checked.name !== space.name ||
+        checked.partnerName !== space.partnerName
+      ) {
+        approve(undefined);
+        spaces.select(null);
+        setBusy(false);
+        locked.current = false;
+        prompt(
+          "先确认可见范围",
+          "共同空间已变更或暂时无法验证。这次已切回仅自己可见，请重新确认。",
+        );
+        return;
+      }
+    }
     const allowed =
       consent &&
       (await requestRecordingPermissionsAsync()
         .then((r) => r.granted)
         .catch(() => false));
+    if (!alive.current) return;
     begin(
       {
+        ...visibleTo,
         title: topic.trim() || "围炉时光",
         memberIds: selected.filter((id) => members.some((m) => m.id === id)),
         settingsVersion: services?.version ?? null,
@@ -100,6 +145,7 @@ export function Setup({
       >
         <Text style={s.title}>今天，想聊些什么？</Text>
         <TextInput
+          editable={!busy}
           maxLength={64}
           value={topic}
           onChangeText={setTopic}
@@ -116,6 +162,7 @@ export function Setup({
             const yes = selected.includes(m.id);
             return (
               <Pressable
+                disabled={busy}
                 key={m.id}
                 onPress={() => toggle(m.id)}
                 accessibilityRole="checkbox"
@@ -143,18 +190,25 @@ export function Setup({
           )}
         </View>
         <Text style={s.note}>可以稍后试听发言，再关联到具体成员。</Text>
+        <SpaceSwitch
+          spaces={spaces}
+          disabled={busy}
+          manage={() => manageSpace(topic, selected)}
+        />
         <View style={s.card}>
           <View style={s.row}>
             <LockKeyhole size={18} color={c.green} />
             <Text style={[s.body, s.bold]}>开始前，先征得每个人同意</Text>
           </View>
+          <Text style={[s.body, s.bold, { color: space ? c.green : c.ink }]}>
+            {audience(visibleTo)}
+          </Text>
           <Text style={s.note}>{destinations(services)}</Text>
           <Pressable
+            disabled={busy}
             accessibilityRole="checkbox"
             accessibilityState={{ checked: consent }}
-            onPress={() =>
-              approve(consent ? undefined : (services?.version ?? null))
-            }
+            onPress={() => approve(consent ? undefined : version)}
             style={[s.row, { paddingVertical: 6 }]}
           >
             {consent ? (
@@ -218,6 +272,7 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
   const until = useRef(Date.now() + 600000);
   const [left, setLeft] = useState(600);
   const [stage, setStage] = useState<Phase>("waiting");
+  const prompt = useScreenDialog();
   const phase = useRef<Phase>("waiting");
   function change(next: Phase) {
     phase.current = next;
@@ -254,7 +309,7 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
       if (!permission.granted) {
         setWarning("尚未取得麦克风权限，没有开始录音。");
         if (!permission.canAskAgain)
-          Alert.alert("需要麦克风权限", "可在系统设置中允许围炉录音。", [
+          prompt("需要麦克风权限", "可在系统设置中允许围炉录音。", [
             { text: "稍后" },
             { text: "去设置", onPress: () => void Linking.openSettings() },
           ]);
@@ -309,6 +364,7 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
   async function finish(interrupted = false) {
     if (!item.current || !["recording", "paused"].includes(phase.current))
       return;
+    dismissDialog();
     change("saving");
     let ms = status.durationMillis;
     try {
@@ -324,10 +380,10 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
         interrupted,
       );
       if (interrupted)
-        Alert.alert("录音中断", "已保留本机录音，请先回听确认是否完整。");
+        showDialog("录音中断", "已保留本机录音，请先回听确认是否完整。");
       onSaved(stored);
     } catch {
-      Alert.alert(
+      showDialog(
         "暂时无法保存",
         "请检查剩余空间后重新打开应用，尝试恢复原声。",
       );
@@ -350,14 +406,19 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
   }
   const leave = () => {
     if (["recording", "paused"].includes(phase.current)) {
-      Alert.alert("结束这次对话？", "已录内容会保存在本机。", [
-        { text: "继续" },
+      prompt("结束这次对话？", "已录内容会保存在本机。", [
+        { text: "继续", style: "cancel" },
         { text: "结束并保存", onPress: () => void finish() },
       ]);
     } else if (phase.current === "waiting") {
-      Alert.alert("取消思考计时？", "取消后不会提醒或录音。", [
-        { text: "继续思考" },
-        { text: "取消计时", onPress: back },
+      prompt("取消思考计时？", "取消后不会提醒或录音。", [
+        { text: "继续思考", style: "cancel" },
+        {
+          text: "取消计时",
+          onPress: () => {
+            if (phase.current === "waiting") back();
+          },
+        },
       ]);
     } else if (phase.current === "ready") back();
   };
@@ -366,6 +427,8 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
   const ring = () => {
     if (phase.current !== "waiting") return;
     setWarning("");
+    // Never auto-record while a decision to cancel the countdown was pending.
+    if (dismissDialog()) canAuto.current = false;
     change("ringing");
     setLeft(0);
     const foreground = AppState.currentState === "active";
@@ -461,6 +524,11 @@ export function Ritual({ userId, draft, auto, notice, back, onSaved }: Props) {
         </Text>
         <Text style={[s.heading, { marginTop: 10 }]} numberOfLines={2}>
           {draft.title}
+        </Text>
+        <Text style={s.note} numberOfLines={2}>
+          {draft.spaceId
+            ? "共同空间 · " + draft.spaceName
+            : "个人空间 · 仅自己可见"}
         </Text>
       </View>
       {capture ? (

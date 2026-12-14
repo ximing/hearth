@@ -12,7 +12,7 @@ declare module "fastify" {
     userId: string;
   }
 }
-type User = { id: string; name: string };
+type User = { id: string; name: string; photoId: string | null };
 type Code = { challenge: string; nonce: string; verifier: string };
 export function registerAuth(app: FastifyInstance, db: Db, env: Config) {
   const {
@@ -160,7 +160,7 @@ export function registerAuth(app: FastifyInstance, db: Db, env: Config) {
       const user = await first<User>(
         db,
         sql`INSERT INTO accounts(issuer,subject,name) VALUES (${issuer},${p.sub},${name})
-       ON CONFLICT (issuer,subject) DO UPDATE SET name=excluded.name RETURNING id,name`,
+       ON CONFLICT (issuer,subject) DO UPDATE SET name=excluded.name RETURNING id,name,photo_id AS "photoId"`,
       );
       if (!user) throw denied();
       const typed = /Android|MiuiBrowser/i.test(
@@ -194,7 +194,7 @@ export function registerAuth(app: FastifyInstance, db: Db, env: Config) {
         sql`WITH consumed AS (
        DELETE FROM auth_codes WHERE digest=${code.length === 8 ? hash(hash(verifier) + ":" + code) : hash(code)} AND expires>now() AND owner IS NOT NULL
        AND challenge=${hash(verifier)} RETURNING owner)
-       SELECT id,name FROM accounts JOIN consumed ON id=owner`,
+       SELECT id,name,photo_id AS "photoId" FROM accounts JOIN consumed ON id=owner`,
       );
       if (!user) throw denied();
       await tx.execute(
@@ -204,7 +204,10 @@ export function registerAuth(app: FastifyInstance, db: Db, env: Config) {
     });
   });
   app.get("/api/me", (req) =>
-    first<User>(db, sql`SELECT id,name FROM accounts WHERE id=${req.userId}`),
+    first<User>(
+      db,
+      sql`SELECT id,name,photo_id AS "photoId" FROM accounts WHERE id=${req.userId}`,
+    ),
   );
   app.post("/api/logout", async (req) => {
     await db.execute(

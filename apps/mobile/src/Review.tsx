@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
+  AppState,
   FlatList,
   KeyboardAvoidingView,
   Modal,
@@ -23,7 +23,22 @@ import {
   Trash2,
   UserRoundCheck,
 } from "lucide-react-native";
+import {
+  DialogHost,
+  showDialog,
+  dismissDialog,
+  useScreenDialog,
+} from "./Dialog";
 import { api, message, RequestError } from "./api";
+import { SpaceChooser, type Spaces } from "./Space";
+import {
+  ownership,
+  canMove,
+  moveNotice,
+  statusText,
+  fallbackNotice,
+  type Space,
+} from "./sharing";
 import { remove, send } from "./outbox";
 import {
   clock,
@@ -43,12 +58,15 @@ import { Avatar, Button, QuietLink, IconButton, Top, Tag, c, s } from "./ui";
 type Props = {
   id: string;
   userId: string;
+  spaces: Spaces;
+  fallbackPrivate: boolean;
+  onFallback: () => void;
   members: Member[];
   local?: Local;
   busy: boolean;
   back: () => void;
   changed: () => void;
-  settings: (initial: "family" | "ai" | "speech") => void;
+  settings: (initial: "family" | "ai" | "speech" | "space") => void;
 };
 type Editor = {
   mode: "speaker" | "line";
@@ -67,6 +85,9 @@ const tabs = ["回顾", "逐字稿", "发言人"] as const;
 export default function Review({
   id,
   userId,
+  spaces,
+  fallbackPrivate,
+  onFallback,
   members,
   local,
   busy,
@@ -77,11 +98,15 @@ export default function Review({
   const [record, setRecord] = useState<Detail | null>(
     local ? localDetail(local) : null,
   );
+  const [moving, setMoving] = useState(false);
+  const readOnly = !!record?.readOnly;
   const [error, setError] = useState("");
+  const lock = useRef(false);
   const [doing, setDoing] = useState(false);
   const [tab, setTab] = useState<(typeof tabs)[number]>("回顾");
   const [filter, setFilter] = useState("");
   const [editor, setEditor] = useState<Editor | null>(null);
+  const prompt = useScreenDialog(editor?.line.id, !!editor);
   const [playError, setPlayError] = useState("");
   const [audioUrl, setAudioUrl] = useState<string | null>(local?.uri ?? null);
   const player = useAudioPlayer(audioUrl, { updateInterval: 200 });
@@ -93,9 +118,9 @@ export default function Review({
   const lines = record?.sentences ?? [];
   const speakers = Array.from(new Set(lines.map((l) => l.speaker)));
   const member = (line: Sentence) =>
-    members.find((m) => m.id === line.memberId);
+    readOnly ? undefined : members.find((m) => m.id === line.memberId);
   const person = (line: Sentence) =>
-    member(line)?.name || "发言人 " + line.speaker;
+    member(line)?.name || line.speakerName || "发言人 " + line.speaker;
   const updating =
     record &&
     ["uploading", "transcribing", "summarizing"].includes(record.status);
@@ -106,6 +131,14 @@ export default function Review({
       setRecord(item);
       setError("");
     } catch (e) {
+      if (readOnly || (e instanceof RequestError && e.status === 404)) {
+        setRecord(null);
+        setAudioUrl(null);
+        setSeek(null);
+        setEditor(null);
+        setMoving(false);
+        changed();
+      }
       setError(message(e));
     }
   };
@@ -130,10 +163,21 @@ export default function Review({
     };
   }, [local?.uri]);
   useEffect(() => {
-    if (!updating || local || doing) return;
-    const tick = setInterval(load, 4500);
-    return () => clearInterval(tick);
-  }, [updating, local?.uri, doing]);
+    if ((!updating && !readOnly) || local || doing) return;
+    const tick = setInterval(
+      () => {
+        if (AppState.currentState === "active") void load();
+      },
+      updating ? 4500 : 15000,
+    );
+    const listener = AppState.addEventListener("change", (state) => {
+      if (state === "active") void load();
+    });
+    return () => {
+      clearInterval(tick);
+      listener.remove();
+    };
+  }, [updating, local?.uri, doing, readOnly]);
   useEffect(() => {
     if (seek === null) return;
     if (audio.isLoaded && audioUrl) {
@@ -188,15 +232,40 @@ export default function Review({
   }
   const playLine = (line: Sentence) => void listen(line.startMs, line.endMs);
   async function act(work: () => Promise<void>) {
-    if (doing) return;
+    if (readOnly || lock.current) return;
+    lock.current = true;
     setDoing(true);
     try {
       await work();
     } catch (e) {
-      Alert.alert("未能完成", message(e));
+      prompt("未能完成", message(e));
     } finally {
+      lock.current = false;
       setDoing(false);
     }
+  }
+  function moveTo(next: Space | null) {
+    if (!canMove(record)) return;
+    prompt(
+      "移动到「" + (next?.name || "个人空间") + "」？",
+      moveNotice(1, next),
+      [
+        { text: "取消", style: "cancel" },
+        {
+          text: "确认移动",
+          onPress: () =>
+            void act(async () => {
+              await api("/api/conversations/move", "POST", {
+                ids: [id],
+                spaceId: next?.id ?? null,
+              });
+              setMoving(false);
+              await load();
+              changed();
+            }),
+        },
+      ],
+    );
   }
   function retry() {
     void act(async () => {
@@ -205,7 +274,7 @@ export default function Review({
         (!lines.length && !cfg.speechConfigured) ||
         (lines.length && !cfg.route)
       ) {
-        Alert.alert(
+        prompt(
           "还需要配置服务",
           lines.length ? "请为对话总结选择模型。" : "请先配置个人听悟凭据。",
           [
@@ -218,7 +287,7 @@ export default function Review({
         );
         return;
       }
-      Alert.alert(
+      prompt(
         lines.length ? "重新生成总结？" : "重新处理本次录音？",
         destinations(cfg, lines.length > 0) + " 请确认参与者已同意。",
         [
@@ -240,29 +309,26 @@ export default function Review({
     });
   }
   function discard() {
-    Alert.alert(
-      "删除这次对话？",
-      "原声、转写和总结都会删除。删除后无法恢复。",
-      [
-        { text: "保留" },
-        {
-          text: "删除",
-          style: "destructive",
-          onPress: () =>
-            void act(async () => {
-              player.pause();
-              try {
-                await remove(userId, id);
-              } catch (e) {
-                if (!local) throw e;
-                Alert.alert("删除尚未完成", "联网后将继续删除。");
-              }
-              changed();
-              back();
-            }),
-        },
-      ],
-    );
+    if (readOnly || !record || lock.current) return;
+    prompt("删除这次对话？", "原声、转写和总结都会删除。删除后无法恢复。", [
+      { text: "保留" },
+      {
+        text: "删除",
+        style: "destructive",
+        onPress: () =>
+          void act(async () => {
+            player.pause();
+            try {
+              await remove(userId, id);
+            } catch (e) {
+              if (!local) throw e;
+              showDialog("删除尚未完成", "联网后将继续删除。");
+            }
+            changed();
+            back();
+          }),
+      },
+    ]);
   }
   const edit = (line: Sentence, mode: Editor["mode"]) => {
     setEditor({ line, mode, text: line.text, member: line.memberId });
@@ -305,7 +371,7 @@ export default function Review({
         ? "已保存，正在同步"
         : "已保存到本机"
     : record
-      ? labels[record.status]
+      ? statusText(record, labels[record.status])
       : "正在加载";
   const header = (
     <View style={{ gap: 18, paddingBottom: 12 }}>
@@ -318,6 +384,48 @@ export default function Review({
       {!record && !error && <ActivityIndicator color={c.warm} />}
       {record && (
         <>
+          <View style={s.between}>
+            <Text
+              style={[
+                s.note,
+                s.grow,
+                { color: record.spaceId ? c.green : c.soft },
+              ]}
+            >
+              {ownership(record, !!local)}
+            </Text>
+            {canMove(record) && (
+              <QuietLink
+                label={moving ? "收起" : "移动空间"}
+                onPress={() => {
+                  if (!moving) void spaces.refresh();
+                  setMoving(!moving);
+                }}
+              />
+            )}
+          </View>
+          {fallbackPrivate && !record.spaceId && (
+            <Text style={[s.note, { color: c.warm }]}>
+              原空间已失效，录音已保存到个人空间，仅你可见。
+            </Text>
+          )}
+          {canMove(record) && moving && (
+            <View style={s.card}>
+              <Text style={s.heading}>选择新的空间</Text>
+              {!record.spaceId && !spaces.items.length && (
+                <QuietLink
+                  label="创建或加入共同空间"
+                  onPress={() => settings("space")}
+                />
+              )}
+              <SpaceChooser
+                spaces={spaces}
+                omit={record.spaceId ?? null}
+                onSelect={moveTo}
+                disabled={doing}
+              />
+            </View>
+          )}
           <View style={[s.row, { alignItems: "flex-start" }]}>
             {local ? (
               <CloudUpload size={20} color={c.green} />
@@ -352,18 +460,20 @@ export default function Review({
                   void act(async () => {
                     if (local.state === "recovered" && !(audio.duration > 0))
                       throw new RequestError(400, "录音未完整保存，无法上传。");
-                    await send(
+                    const result = await send(
                       userId,
                       id,
                       local.state === "recovered"
                         ? Math.round(audio.duration * 1000)
                         : undefined,
                     );
+                    if (fallbackNotice(local, result)) onFallback();
                     changed();
                   });
                 }}
               />
             ) : (
+              !readOnly &&
               !updating && (
                 <QuietLink
                   label={
@@ -390,38 +500,40 @@ export default function Review({
                 },
               ]}
             >
-              {tabs.map((item) => (
-                <Pressable
-                  key={item}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: tab === item }}
-                  onPress={() => setTab(item)}
-                  style={[
-                    s.center,
-                    s.grow,
-                    {
-                      backgroundColor: item === tab ? c.card : undefined,
-                      paddingVertical: 11,
-                      borderRadius: 13,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      fontWeight: "600",
-                      color: item === tab ? c.ink : c.soft,
-                      fontSize: 14,
-                    }}
+              {tabs
+                .filter((item) => !readOnly || item !== "发言人")
+                .map((item) => (
+                  <Pressable
+                    key={item}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: tab === item }}
+                    onPress={() => setTab(item)}
+                    style={[
+                      s.center,
+                      s.grow,
+                      {
+                        backgroundColor: item === tab ? c.card : undefined,
+                        paddingVertical: 11,
+                        borderRadius: 13,
+                      },
+                    ]}
                   >
-                    {item}
-                  </Text>
-                </Pressable>
-              ))}
+                    <Text
+                      style={{
+                        fontWeight: "600",
+                        color: item === tab ? c.ink : c.soft,
+                        fontSize: 14,
+                      }}
+                    >
+                      {item}
+                    </Text>
+                  </Pressable>
+                ))}
             </View>
           )}
           {tab === "回顾" && (
             <>
-              {lines.some((l) => !l.memberId) && (
+              {!readOnly && lines.some((l) => !l.memberId) && (
                 <Pressable
                   style={[
                     s.row,
@@ -436,7 +548,51 @@ export default function Review({
                   <Chevron />
                 </Pressable>
               )}
-              {record.summary ? (
+              {record.reviewMode === "excerpts" && record.summary ? (
+                <View style={s.card}>
+                  <View style={s.row}>
+                    <Ear size={21} color={c.green} />
+                    <Text style={s.heading}>原话摘录</Text>
+                  </View>
+                  <Text style={s.note}>点选一句，回听当时的声音。</Text>
+                  {record.summary.views.map((point) => {
+                    const line = lines.find(
+                      (l) => l.id === point.sentenceIds[0],
+                    );
+                    if (!line) return null;
+                    return (
+                      <Pressable
+                        key={line.id}
+                        accessibilityRole="button"
+                        onPress={() => playLine(line)}
+                        style={({ pressed }) => ({
+                          gap: 8,
+                          paddingTop: 13,
+                          borderTopWidth: 1,
+                          borderColor: c.line,
+                          opacity: pressed ? 0.62 : 1,
+                        })}
+                      >
+                        <View style={s.row}>
+                          <Avatar
+                            member={member(line)}
+                            size={27}
+                            label={line.speaker}
+                          />
+                          <Text style={[s.note, s.bold, s.grow]}>
+                            {person(line)}
+                          </Text>
+                          <Play size={12} color={c.warm} fill={c.warm} />
+                          <Text style={[s.note, { color: c.warm }]}>
+                            {clock(line.startMs / 1000)}
+                          </Text>
+                        </View>
+                        <Text style={s.body}>「{line.text}」</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : record.summary ? (
                 <>
                   {groups.map(([key, label]) => (
                     <View key={key} style={s.card}>
@@ -497,7 +653,9 @@ export default function Review({
                   </Text>
                   <Text style={s.note}>
                     {lines.length
-                      ? "可以先查看原文，补全发言人的名字。"
+                      ? readOnly
+                        ? "可以先查看发起人分享的原文。"
+                        : "可以先查看原文，补全发言人的名字。"
                       : "转写和总结准备好后会出现在这里。"}
                   </Text>
                 </View>
@@ -529,7 +687,7 @@ export default function Review({
               ))}
             </ScrollView>
           )}
-          {tab === "发言人" && (
+          {!readOnly && tab === "发言人" && (
             <>
               <Text style={s.note}>
                 试听代表句后，关联本次对话中的发言。错分的一句可以在逐字稿中单独改正。
@@ -577,7 +735,11 @@ export default function Review({
       <Top
         onBack={back}
         title="这次围炉"
-        right={<IconButton icon={Trash2} label="删除对话" onPress={discard} />}
+        right={
+          record && !readOnly ? (
+            <IconButton icon={Trash2} label="删除对话" onPress={discard} />
+          ) : undefined
+        }
       />
       <View style={{ paddingHorizontal: 22, paddingBottom: 17, gap: 9 }}>
         <Text
@@ -692,11 +854,13 @@ export default function Review({
                 label={clock(l.startMs / 1000)}
                 onPress={() => playLine(l)}
               />
-              <IconButton
-                label="纠正这句"
-                icon={Pencil}
-                onPress={() => edit(l, "line")}
-              />
+              {!readOnly && (
+                <IconButton
+                  label="纠正这句"
+                  icon={Pencil}
+                  onPress={() => edit(l, "line")}
+                />
+              )}
             </View>
             <Pressable onPress={() => playLine(l)}>
               <Text style={s.body}>{l.text}</Text>
@@ -706,9 +870,11 @@ export default function Review({
       />
       <Modal
         transparent
-        visible={!!editor}
+        visible={!readOnly && !!editor}
         animationType="slide"
-        onRequestClose={() => setEditor(null)}
+        onRequestClose={() => {
+          if (!dismissDialog()) setEditor(null);
+        }}
       >
         <KeyboardAvoidingView
           style={[
@@ -793,6 +959,7 @@ export default function Review({
             </ScrollView>
           )}
         </KeyboardAvoidingView>
+        <DialogHost embedded />
       </Modal>
     </View>
   );

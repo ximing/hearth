@@ -6,6 +6,8 @@ import { ZodError } from "zod";
 import { Fault, type Config } from "./base.js";
 import type { Db } from "./db.js";
 import type { Storage } from "./storage.js";
+import { registerSpaces } from "./spaces.js";
+import { registerPhotos } from "./photos.js";
 import { registerAuth } from "./auth.js";
 import { registerSettings } from "./settings.js";
 import { registerConversations } from "./conversations.js";
@@ -67,6 +69,8 @@ export function buildApp(db: Db, env: Config, store: Storage) {
     await db.execute(sql`SELECT 1`);
     return { ok: true };
   });
+  registerPhotos(app, db);
+  registerSpaces(app, db);
   registerSettings(app, db, key);
   registerConversations(app, db, key, store);
   return app;

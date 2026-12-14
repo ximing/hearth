@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
@@ -171,12 +172,108 @@ test("login, personal settings, upload, jobs, corrections, deletion and concurre
   token = (await api("POST", exchange, { code, verifier })).token;
   await api("POST", exchange, { code, verifier }, 401);
   assert.equal((await api("GET", "me")).id, owner);
+  const prefix = "data:image/jpeg;base64,";
+  const solid = (width: number, height: number) =>
+    sharp({ create: { width, height, channels: 3, background: "#cc5500" } });
+  const image =
+    prefix +
+    (await solid(256, 256).withMetadata().jpeg().toBuffer()).toString("base64");
+  await t.test(
+    "private profile photos: isolate accounts, strip metadata, rotate IDs and clear",
+    async () => {
+      await api("GET", "me/photo", undefined, 401, "");
+      await api("PUT", "me/photo", { photo: null }, 401, "");
+      await api("GET", "me/photo", undefined, 404);
+      assert.equal((await api("GET", "me")).photoId, null);
+      const { photoId } = await api("PUT", "me/photo", { photo: image });
+      assert.match(photoId, /^[0-9a-f-]{36}$/);
+      const profile = await api("GET", "me");
+      assert.equal(profile.photoId, photoId);
+      assert.equal(profile.photo, undefined);
+      const result = await api("GET", "me/photo");
+      assert.equal(result.photoId, photoId);
+      assert.ok(result.photo.startsWith(prefix));
+      assert.notEqual(result.photo, image);
+      const decoded = await sharp(
+        Buffer.from(result.photo.slice(prefix.length), "base64"),
+      ).metadata();
+      assert.equal(decoded.width, 256);
+      assert.equal(decoded.height, 256);
+      assert.equal(decoded.format, "jpeg");
+      assert.equal(decoded.exif, undefined);
+      assert.equal(decoded.icc, undefined);
+      await api("GET", "me/photo", undefined, 404, otherToken);
+      await api("PUT", "me/photo", { photo: null, owner }, 400, otherToken);
+      assert.equal((await api("GET", "me/photo")).photoId, photoId);
+      const again = await api("PUT", "me/photo", { photo: image });
+      assert.notEqual(again.photoId, photoId);
+      await api("PUT", "me/photo", { photo: null, photoId }, 400);
+      assert.equal((await api("GET", "me/photo")).photoId, again.photoId);
+      assert.deepEqual(await api("PUT", "me/photo", { photo: null }), {
+        photoId: null,
+      });
+      await api("GET", "me/photo", undefined, 404);
+    },
+  );
+  await t.test(
+    "family photos: patch semantics, forged fields, invalid files, isolation and deletion",
+    async () => {
+      const payload = { name: "小林", color: "#ffddaa", avatar: "👨‍👧" };
+      const m = await api("POST", "members", { ...payload, photo: image });
+      assert.ok(m.photoId);
+      assert.equal(m.photo, undefined);
+      const path = "members/" + m.id;
+      const list = await api("GET", "members");
+      assert.deepEqual(list, [m]);
+      await api("GET", path + "/photo", undefined, 404, otherToken);
+      await api("PATCH", path, { photo: image }, 404, otherToken);
+      await api("PATCH", path, { photo: null }, 404, otherToken);
+      await api("POST", "members", { ...payload, photoId: m.photoId }, 400);
+      await api("PATCH", path, { photoId: randomUUID() }, 400);
+      await api("PATCH", path, { avatar: "data:image/jpeg;base64,xyz" }, 400);
+      const renamed = await api("PATCH", path, {
+        name: "新名字",
+        avatar: "林",
+      });
+      assert.equal(renamed.photoId, m.photoId);
+      assert.equal(renamed.avatar, "林");
+      const saved = await api("GET", path + "/photo");
+      assert.equal(saved.photoId, m.photoId);
+      assert.ok(saved.photo.startsWith(prefix));
+      const malformed = [
+        "https://files.example.org/avatar.jpg",
+        "data:image/png;base64," + image.slice(prefix.length),
+        prefix + Buffer.from("fake").toString("base64"),
+        prefix + Buffer.from([255, 216, 0, 255, 217]).toString("base64"),
+        prefix + Buffer.alloc(80 * 1024 + 1).toString("base64"),
+        prefix + (await solid(256, 256).png().toBuffer()).toString("base64"),
+        prefix + (await solid(256, 257).jpeg().toBuffer()).toString("base64"),
+        prefix + (await solid(256, 128).jpeg().toBuffer()).toString("base64"),
+        image.slice(0, -12),
+        image + "!bad-base64!",
+      ];
+      for (const photo of malformed) {
+        await api("PATCH", path, { photo }, 400);
+        await api("PUT", "me/photo", { photo }, 400);
+      }
+      assert.deepEqual(await api("GET", path + "/photo"), saved);
+      const next = await api("PATCH", path, { photo: image });
+      assert.notEqual(next.photoId, m.photoId);
+      assert.equal((await api("GET", path + "/photo")).photoId, next.photoId);
+      assert.equal((await api("PATCH", path, { photo: null })).photoId, null);
+      await api("GET", path + "/photo", undefined, 404);
+      await api("PATCH", path, { photo: image });
+      await api("DELETE", path);
+      await api("GET", path + "/photo", undefined, 404);
+    },
+  );
   const member = await api("POST", "members", {
     name: "家人",
     color: "#ff2244",
     avatar: "🌻",
   });
   await api("PATCH", "members/" + member.id, { name: "oops" }, 404, otherToken);
+  assert.equal(member.photoId, null);
   const plain = await api("GET", "settings");
   const upload = {
     id: randomUUID(),
@@ -197,6 +294,7 @@ test("login, personal settings, upload, jobs, corrections, deletion and concurre
   );
   await api("POST", path + "/complete", {});
   assert.equal(verified, 1);
+  assert.equal((await api("GET", path)).reviewMode, null);
   await api("GET", path + "/audio", undefined, 404, otherToken);
   await api("GET", path, undefined, 404, otherToken);
   const speech = {
@@ -269,6 +367,7 @@ test("login, personal settings, upload, jobs, corrections, deletion and concurre
   assert.equal(submitted, 1);
   const brief = await api("GET", path);
   assert.equal(brief.error, null);
+  assert.equal(brief.reviewMode, "excerpts");
   assert.deepEqual(brief.summary.agreements, []);
   assert.deepEqual(
     brief.summary.views.map((p: any) => p.sentenceIds),
@@ -283,6 +382,7 @@ test("login, personal settings, upload, jobs, corrections, deletion and concurre
     speaker: "A",
     memberId: member.id,
   });
+  assert.equal(mapped.reviewMode, "summary");
   assert.match(mapped.summary.agreements[0].text, /家人/);
   const edited = await api("PATCH", path, {
     sentenceId: "1",
@@ -414,7 +514,7 @@ test("empty result renders real, editable quotes without making up agreements or
   lines[0].text = "更正后的话";
   lines[0].memberId = "a";
   const reloaded = render(saved, lines, [
-    { id: "a", name: "小林", color: "#fff", avatar: "" },
+    { id: "a", name: "小林", color: "#fff", avatar: "", photoId: null },
   ])!;
   assert.equal(reloaded.views[0].text, "小林 · 原话摘录 · 「更正后的话」");
   assert.deepEqual(reloaded.actions, []);

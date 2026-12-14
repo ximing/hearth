@@ -63,6 +63,35 @@ export async function api<T>(
     clearTimeout(timeout);
   }
 }
+// Authenticated thumbnails live only in this session's bounded memory cache.
+// Multiple transcript rows for the same speaker share one in-flight request.
+const photos = new Map<string, Promise<string>>();
+export function loadPhoto(
+  photoId: string,
+  memberId?: string,
+  spaceId?: string,
+) {
+  const path = spaceId
+    ? "/api/spaces/" + spaceId + "/photo"
+    : memberId
+      ? "/api/members/" + memberId + "/photo"
+      : "/api/me/photo";
+  const id = path + ":" + photoId;
+  const pending = photos.get(id);
+  if (pending) return pending;
+  const request = api<{ photoId: string; photo: string }>(path).then(
+    (result) => {
+      if (result.photoId !== photoId) throw new Error("Photo changed");
+      return result.photo;
+    },
+  );
+  photos.set(id, request);
+  if (photos.size > 32) photos.delete(photos.keys().next().value!);
+  void request.catch(() => {
+    if (photos.get(id) === request) photos.delete(id);
+  });
+  return request;
+}
 let pendingVerifier = "";
 export class Account extends Service {
   manual = false;
@@ -78,6 +107,7 @@ export class Account extends Service {
     });
     next.user.email ??= "";
     await SecureStore.setItemAsync(key, JSON.stringify(next));
+    photos.clear();
     session = next;
     this.user = next.user;
     this.expired = false;
@@ -161,6 +191,7 @@ export class Account extends Service {
     if (this.expired)
       this.error = "登录已过期，请重新登录。未上传的录音会保留在这台设备。";
     else void api("/api/logout", "POST").catch(() => {});
+    photos.clear();
     session = null;
     this.user = null;
     this.expired = false;

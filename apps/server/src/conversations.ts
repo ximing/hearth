@@ -7,6 +7,8 @@ import { Fault, missing, idOf, uid } from "./base.js";
 import { readSettings } from "./settings.js";
 import {
   listMembers,
+  readable,
+  visibleTo,
   item,
   get,
   detail,
@@ -16,10 +18,18 @@ import {
 } from "./state.js";
 import type { Storage } from "./storage.js";
 
+import { destination } from "./spaces.js";
+import { photoInput, preparePhoto } from "./photos.js";
+const graphemes = new Intl.Segmenter("zh", { granularity: "grapheme" });
 const member = z.object({
   name: z.string().trim().min(1).max(60),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-  avatar: z.string().max(100),
+  avatar: z
+    .string()
+    .trim()
+    .max(100)
+    .refine((s) => [...graphemes.segment(s)].length <= 1),
+  photo: photoInput.optional(),
 });
 const title = z.string().trim().max(200);
 const create = z.object({
@@ -34,6 +44,7 @@ const create = z.object({
     .min(1)
     .max(1024 * 1024 * 1024),
   settingsVersion: uid.nullable(),
+  spaceId: uid.nullish(),
   md5: z
     .string()
     .regex(/^[a-f0-9]{32}$/i)
@@ -71,19 +82,30 @@ export function registerConversations(
     path = base + "/:id";
   app.get(members, (req) => listMembers(db, req.userId));
   app.post(members, async (req) => {
-    const m = member.parse(req.body);
+    const m = member.strict().parse(req.body);
+    const { photoId, bytes } = await preparePhoto(m.photo ?? null);
     return first(
       db,
-      sql`INSERT INTO members(owner,name,avatar,color) VALUES(${req.userId},${m.name},${m.avatar},${m.color}) RETURNING id,name,avatar,color`,
+      sql`INSERT INTO members(owner,name,avatar,color,photo_id,photo)
+          VALUES(${req.userId},${m.name},${m.avatar},${m.color},${photoId},${bytes})
+          RETURNING id,name,avatar,color,photo_id AS "photoId"`,
     );
   });
   app.patch(members + "/:id", async (req) => {
-    const m = member.partial().parse(req.body);
+    const m = member.partial().strict().parse(req.body);
+    const id = idOf(req.params);
+    if (m.photo !== undefined) await requireMember(db, req.userId, id);
+    const next =
+      m.photo === undefined ? undefined : await preparePhoto(m.photo);
+    const updatePhoto = next
+      ? sql`,photo_id=${next.photoId},photo=${next.bytes}`
+      : sql.empty();
     const result = await first(
       db,
       sql`UPDATE members SET name=coalesce(${m.name ?? null},name),
     color=coalesce(${m.color ?? null},color),avatar=coalesce(${m.avatar ?? null},avatar)
-    WHERE id=${idOf(req.params)} AND owner=${req.userId} RETURNING id,name,avatar,color`,
+    ${updatePhoto}
+    WHERE id=${id} AND owner=${req.userId} RETURNING id,name,avatar,color,photo_id AS "photoId"`,
     );
     if (!result) throw missing();
     return result;
@@ -105,25 +127,28 @@ export function registerConversations(
     (
       await rows<Conversation>(
         db,
-        sql`SELECT id,title,started_at,duration_ms,member_ids,status,error,updated_at,stale
-    FROM conversations WHERE owner=${req.userId} AND NOT deleted ORDER BY started_at DESC`,
+        sql`SELECT c.id,c.owner,c.space_id,s.name AS space_name,a.name AS owner_name,c.title,c.started_at,c.duration_ms,c.member_ids,c.status,c.error,c.updated_at,c.stale
+    FROM conversations c JOIN accounts a ON c.owner=a.id LEFT JOIN spaces s ON c.space_id=s.id
+    WHERE NOT c.deleted AND ${visibleTo(req.userId, z.object({ shared: z.string().optional() }).parse(req.query).shared === "1")}
+    ORDER BY c.started_at DESC`,
       )
-    ).map(item),
+    ).map((c) => item(c, req.userId)),
   );
   app.get(path, async (req) =>
-    detail(db, await get(db, req.userId, idOf(req.params))),
+    detail(db, await readable(db, req.userId, idOf(req.params)), req.userId),
   );
   app.post(base, (req) =>
     db.transaction(async (tx) => {
       const m = create.parse(req.body);
+      const spaceId = await destination(tx, req.userId, m.spaceId);
       const members = (await listMembers(tx, req.userId)).map((p) => p.id);
       const ids = Array.from(
         new Set(m.memberIds.filter((id) => members.includes(id))),
       );
       const name = m.title || "围炉时光";
-      await tx.execute(sql`INSERT INTO conversations(id,owner,title,started_at,duration_ms,member_ids,object_key,size_bytes,md5,status,config)
+      await tx.execute(sql`INSERT INTO conversations(id,owner,title,started_at,duration_ms,member_ids,object_key,size_bytes,md5,status,config,space_id)
      VALUES (${m.id},${req.userId},${name},${m.startedAt},${m.durationMs},${JSON.stringify(ids)}::jsonb,
-       ${randomUUID() + ".m4a"},${m.sizeBytes},${m.md5?.toLowerCase() ?? null},'uploading',${m.settingsVersion})
+       ${randomUUID() + ".m4a"},${m.sizeBytes},${m.md5?.toLowerCase() ?? null},'uploading',${m.settingsVersion},${spaceId})
      ON CONFLICT(id) DO NOTHING`);
       const c = await get(tx, req.userId, m.id, true);
       if (!c.uploaded)
@@ -155,7 +180,7 @@ export function registerConversations(
     }),
   );
   app.get(path + "/audio", async (req) => {
-    const c = await get(db, req.userId, idOf(req.params));
+    const c = await readable(db, req.userId, idOf(req.params));
     if (!c.uploaded) throw missing();
     return { url: await store.read(c.object_key) };
   });

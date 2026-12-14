@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
 import {
-  Alert,
   ActivityIndicator,
   AppState,
   BackHandler,
@@ -25,6 +24,7 @@ import {
   Search,
   Timer,
 } from "lucide-react-native";
+import { useScreenDialog } from "../src/Dialog";
 import { Account, api, message } from "../src/api";
 import {
   destinations,
@@ -39,6 +39,14 @@ import {
   type Conversation,
   type Local,
 } from "../src/model";
+import { useSpaces, SpaceSwitch } from "../src/Space";
+import {
+  audience,
+  fallbackNotice,
+  ownership,
+  statusText,
+  filtered,
+} from "../src/sharing";
 import { entries, send } from "../src/outbox";
 import { Breath, Button, Fire, Landscape, QuietLink, c, s } from "../src/ui";
 import { Ritual, Setup } from "../src/Ritual";
@@ -140,7 +148,7 @@ const Login = observer(function Login() {
         )}
         <View style={[s.row, s.center]}>
           <LockKeyhole size={14} color={c.soft} />
-          <Text style={s.note}>对话默认仅发起人可见</Text>
+          <Text style={s.note}>录音前可选择个人或共同空间</Text>
         </View>
       </View>
     </ScrollView>
@@ -157,8 +165,11 @@ function Home({
   expired: boolean;
 }) {
   const [screen, setScreen] = useState<Screen>("home");
+  const showDialog = useScreenDialog(screen);
   const [previous, setPrevious] = useState<Screen>("home");
-  const [section, setSection] = useState<"family" | "ai" | "speech">();
+  const [section, setSection] = useState<
+    "family" | "ai" | "speech" | "space"
+  >();
   const [returnTo, setReturn] = useState<Screen>("home");
   const [remote, setRemote] = useState<Conversation[]>([]);
   const [local, setLocal] = useState<Local[]>([]);
@@ -177,6 +188,20 @@ function Home({
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [syncIssue, setSyncIssue] = useState("");
+  const spaces = useSpaces(user.id);
+  const [all, setAll] = useState(false);
+  const [privateFallback, setPrivateFallback] = useState<string[]>([]);
+  const latestList = useRef(0);
+  const clearShared = () => {
+    latestList.current++;
+    setRemote([]);
+    setPrivateFallback([]);
+    void cloudList();
+  };
+  const fallback = (id: string) => {
+    void spaces.refresh();
+    setPrivateFallback((old) => (old.includes(id) ? old : [...old, id]));
+  };
   const working = useRef(false);
   const first = useRef(true);
   const current = useRef(screen);
@@ -188,10 +213,15 @@ function Home({
     return rows;
   };
   const cloudList = async () => {
+    const req = ++latestList.current;
     try {
-      setRemote(await api<Conversation[]>("/api/conversations"));
+      const records = await api<Conversation[]>("/api/conversations?shared=1");
+      if (req !== latestList.current) return;
+      setRemote(records);
       setOffline(false);
     } catch {
+      if (req !== latestList.current) return;
+      setRemote((rows) => rows.filter((r) => !r.readOnly));
       setOffline(true);
     }
   };
@@ -215,15 +245,16 @@ function Home({
         if (!["pending", "deleting"].includes(r.state)) continue;
         setBusy(true);
         try {
-          await send(user.id, r.id);
+          const result = await send(user.id, r.id);
+          if (fallbackNotice(r, result)) fallback(r.id);
         } catch (e) {
           issue = message(e);
-          if (manual) Alert.alert("等待同步", issue);
         }
         await localList();
         await cloudList();
       }
       setSyncIssue(issue);
+      if (manual && issue) showDialog("等待同步", issue);
     } catch {
       setOffline(true);
     } finally {
@@ -234,6 +265,7 @@ function Home({
   };
   useEffect(() => {
     if (["ritual", "setup", "settings"].includes(screen)) return;
+    void spaces.refresh();
     void sync();
     const tick = setInterval(() => {
       if (AppState.currentState === "active") void sync();
@@ -260,7 +292,7 @@ function Home({
     });
     return () => handler.remove();
   }, [screen, previous, expired]);
-  const settings = (initial?: "family" | "ai" | "speech") => {
+  const settings = (initial?: "family" | "ai" | "speech" | "space") => {
     setSection(initial);
     setReturn(initial ? screen : "home");
     setScreen("settings");
@@ -279,7 +311,11 @@ function Home({
     setDetail(id);
     setScreen("review");
   };
-  const list = timeline(local, remote);
+  const list = filtered(
+    timeline(local, remote),
+    spaces.active?.id ?? null,
+    screen === "history" && all,
+  );
   const home = screen === "home";
   const d = new Date();
   const shown = home
@@ -290,6 +326,11 @@ function Home({
   if (screen === "setup")
     return (
       <Setup
+        spaces={spaces}
+        manageSpace={(title, memberIds) => {
+          setSetupDraft({ title, memberIds });
+          settings("space");
+        }}
         members={members}
         services={cfg}
         initial={setupDraft}
@@ -299,7 +340,11 @@ function Home({
         }}
         back={() => setScreen("home")}
         begin={(data, auto) => {
-          setDraft({ draft: data, auto, notice: destinations(cfg) });
+          setDraft({
+            draft: data,
+            auto,
+            notice: audience(data) + " " + destinations(cfg),
+          });
           setScreen("ritual");
         }}
       />
@@ -321,6 +366,9 @@ function Home({
       <Review
         key={detail}
         id={detail}
+        spaces={spaces}
+        fallbackPrivate={privateFallback.includes(detail)}
+        onFallback={() => fallback(detail)}
         userId={user.id}
         members={members}
         local={local.find((r) => r.id === detail)}
@@ -337,6 +385,8 @@ function Home({
     <View style={s.grow}>
       {screen === "settings" ? (
         <Settings
+          spaces={spaces}
+          onSpaceChange={clearShared}
           onClose={closeSettings}
           onSignOut={logout}
           user={user}
@@ -349,7 +399,10 @@ function Home({
           refreshControl={
             <RefreshControl
               refreshing={loading}
-              onRefresh={() => void sync(true)}
+              onRefresh={() => {
+                void spaces.refresh();
+                void sync(true);
+              }}
               colors={[c.warm]}
             />
           }
@@ -369,6 +422,7 @@ function Home({
                   {"日一二三四五六"[d.getDay()]}
                 </Text>
               </View>
+              <SpaceSwitch spaces={spaces} manage={() => settings("space")} />
               <View
                 style={{
                   backgroundColor: "#F4EDDF",
@@ -407,8 +461,18 @@ function Home({
             </>
           ) : (
             <>
-              <Text style={s.label}>私 人 手 记</Text>
-              <Text style={s.title}>对话回顾</Text>
+              <View style={s.between}>
+                <Text style={s.title}>对话回顾</Text>
+                <QuietLink
+                  label={all ? "当前空间" : "全部空间"}
+                  onPress={() => setAll(!all)}
+                />
+              </View>
+              {all ? (
+                <Text style={s.note}>全部空间 · 包含家人分享的对话</Text>
+              ) : (
+                <SpaceSwitch spaces={spaces} manage={() => settings("space")} />
+              )}
               <View
                 style={[
                   s.row,
@@ -433,6 +497,13 @@ function Home({
                 />
               </View>
             </>
+          )}
+          {remote.some(
+            (row) => !row.spaceId && privateFallback.includes(row.id),
+          ) && (
+            <Text style={[s.note, { color: c.warm }]}>
+              原空间已失效，相关录音已保存到个人空间，仅你可见。
+            </Text>
           )}
           {offline && (
             <Text style={[s.note, { color: c.warm }]}>
@@ -521,9 +592,24 @@ function Home({
                       <Clock3 color={c.soft} size={12} />
                       <Text style={s.note}>
                         {clock(row.durationMs / 1000)} ·{" "}
-                        {pending ? "保存在本机" : labels[row.status]}
+                        {pending
+                          ? "保存在本机"
+                          : statusText(row, labels[row.status])}
                       </Text>
                     </View>
+                    <Text
+                      style={[
+                        s.note,
+                        { color: row.spaceId ? c.green : c.soft },
+                      ]}
+                      numberOfLines={2}
+                    >
+                      {!row.spaceId &&
+                      privateFallback.includes(row.id) &&
+                      !pending
+                        ? "空间已失效 · 仅自己可见"
+                        : ownership(row, !!pending)}
+                    </Text>
                   </View>
                   <ChevronRight color={c.soft} size={17} />
                 </Pressable>

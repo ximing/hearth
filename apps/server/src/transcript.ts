@@ -14,6 +14,7 @@ export type Member = {
   id: string;
   name: string;
   avatar: string;
+  photoId: string | null;
   color: string;
 };
 const point = z.object({
@@ -233,7 +234,7 @@ function checkConsensus(result: Sections, lines: Sentence[]) {
 export function render(
   raw: Summary | null,
   lines: Sentence[],
-  members: Member[],
+  members: Pick<Member, "id" | "name">[],
 ) {
   if (!raw) return null;
   const names = new Map(members.map((m) => [m.id, m.name]));

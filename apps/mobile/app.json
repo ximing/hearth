@@ -2,7 +2,7 @@
   "expo": {
     "name": "围炉",
     "slug": "hearth",
-    "version": "0.1.2",
+    "version": "0.1.3",
     "icon": "./assets/icon.png",
     "splash": {
       "image": "./assets/splash.png",
@@ -14,7 +14,7 @@
     "userInterfaceStyle": "light",
     "android": {
       "package": "plus.aimo.hearth",
-      "versionCode": 3,
+      "versionCode": 4,
       "allowBackup": false,
       "permissions": [
         "android.permission.VIBRATE",
@@ -34,6 +34,13 @@
       "expo-router",
       "expo-secure-store",
       "expo-web-browser",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": false,
+          "photosPermission": "选择一张照片作为围炉头像。"
+        }
+      ],
       [
         "expo-audio",
         {

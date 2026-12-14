@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   BackHandler,
   KeyboardAvoidingView,
   Platform,
@@ -20,10 +19,14 @@ import {
   Plus,
   ShieldCheck,
   UsersRound,
+  HeartHandshake,
   SlidersHorizontal,
   type LucideIcon,
 } from "lucide-react-native";
 import { api, message } from "./api";
+import { SpacePanel, type Spaces } from "./Space";
+import { EditableAvatar } from "./EditableAvatar";
+import { useScreenDialog } from "./Dialog";
 import { s, c, Avatar, Tag, Button, Top, QuietLink } from "./ui";
 import type { Member, User, Services } from "./model";
 
@@ -37,12 +40,21 @@ type Provider = {
 };
 type Config = Omit<Services, "providers"> & { providers: Provider[] };
 type Panel =
-  "mine" | "family" | "member" | "ai" | "provider" | "speech" | "route";
+  | "mine"
+  | "space"
+  | "family"
+  | "member"
+  | "ai"
+  | "provider"
+  | "speech"
+  | "route";
 type Props = {
   user: User;
   onClose: () => void;
   onSignOut: () => void;
-  initialSection?: "family" | "ai" | "speech";
+  spaces: Spaces;
+  onSpaceChange: () => void;
+  initialSection?: "space" | "family" | "ai" | "speech";
 };
 const palettes = [
   "#B94929",
@@ -65,6 +77,7 @@ const presets = [
 ];
 const titles = {
   mine: "我的",
+  space: "共同空间",
   family: "家庭成员",
   member: "成员档案",
   ai: "总结模型",
@@ -74,6 +87,7 @@ const titles = {
 };
 const parent: Record<Panel, Panel> = {
   mine: "mine",
+  space: "mine",
   family: "mine",
   ai: "mine",
   member: "family",
@@ -178,31 +192,38 @@ function Field({
     </View>
   );
 }
-function confirm(title: string, body: string, label: string, fn: () => void) {
-  Alert.alert(title, body, [
-    { text: "取消", style: "cancel" },
-    { text: label, onPress: fn, style: "destructive" },
-  ]);
-}
-
 export default function Settings({
   user,
   onClose,
   onSignOut,
+  spaces,
+  onSpaceChange,
   initialSection,
 }: Props) {
+  const scroll = useRef<ScrollView>(null);
+  const spaceBack = useRef<(() => boolean) | null>(null);
   const [page, setPage] = useState<Panel>(initialSection || "mine");
+  const prompt = useScreenDialog(page);
+  function confirm(title: string, body: string, label: string, fn: () => void) {
+    prompt(title, body, [
+      { text: "取消", style: "cancel" },
+      { text: label, onPress: fn, style: "destructive" },
+    ]);
+  }
   const [cfg, setCfg] = useState<Config>();
   const [members, setMembers] = useState<Member[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const lock = useRef(false);
+  const [photoId, setPhotoId] = useState(user.photoId);
+  const [photo, setPhoto] = useState<string | null>();
   const [person, setPerson] = useState<Member>({
     id: "",
     name: "",
     avatar: "",
     color: palettes[0],
   });
+  const hasPhoto = photo === undefined ? !!person.photoId : !!photo;
   const [provider, setProvider] = useState<Provider>();
   const [label, setLabel] = useState(""),
     [base, setBase] = useState(""),
@@ -215,6 +236,7 @@ export default function Settings({
   const selected = cfg?.providers.find((p) => p.id === route?.providerId);
   const go = (next: Panel) => {
     setPage(next);
+    if (next !== "member") setPhoto(undefined);
     setSecret("");
     setAk("");
     setAppKey("");
@@ -222,6 +244,7 @@ export default function Settings({
   };
   const back = () => {
     if (!lock.current) {
+      if (page === "space" && spaceBack.current?.()) return;
       if (page === "mine" || page === initialSection) onClose();
       else go(parent[page]);
     }
@@ -249,11 +272,13 @@ export default function Settings({
   }
   const load = () =>
     run(async () => {
-      const [people, config] = await Promise.all([
+      const [people, config, me] = await Promise.all([
         api<Member[]>("/api/members"),
         api<Config>("/api/settings"),
+        api<User>("/api/me"),
       ]);
       setMembers(people);
+      setPhotoId(me.photoId);
       setCfg(config);
     });
   useEffect(() => {
@@ -269,9 +294,10 @@ export default function Settings({
   const test = (url: string, body: object, success: string) =>
     run(async () => {
       await api("/api/settings/" + url + "/test", "POST", body);
-      Alert.alert("连接成功", success);
+      prompt("连接成功", success);
     });
   function editPerson(m?: Member) {
+    setPhoto(undefined);
     setPerson(
       m || {
         id: "",
@@ -294,6 +320,7 @@ export default function Settings({
           name: name.trim(),
           color,
           avatar,
+          ...(photo === undefined ? {} : { photo }),
         });
         setMembers((list) =>
           id ? list.map((m) => (m.id === id ? saved : m)) : [...list, saved],
@@ -356,7 +383,7 @@ export default function Settings({
     );
   const speech = cfg?.speechConfigured;
   const testSummary = (id: string, model: string) =>
-    Alert.alert(
+    prompt(
       "测试模型",
       "发送一条简短测试消息，可能产生少量费用。不会发送家庭对话。",
       [
@@ -375,6 +402,7 @@ export default function Settings({
       {page !== "mine" && <Top title={titles[page]} onBack={back} />}
       <ScrollView
         key={page}
+        ref={scroll}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           s.page,
@@ -390,7 +418,19 @@ export default function Settings({
               </Text>
               <Text style={s.note}>{user.email || "统一账号已登录"}</Text>
             </View>
-            <Avatar size={68} label={Array.from(user.name || "我")[0]} />
+            <EditableAvatar
+              label={user.name || "我"}
+              disabled={busy}
+              photoId={photoId}
+              onSave={async (data) => {
+                const result = await api<{ photoId: string | null }>(
+                  "/api/me/photo",
+                  "PUT",
+                  { photo: data },
+                );
+                setPhotoId(result.photoId);
+              }}
+            />
           </View>
         )}
         {!cfg ? (
@@ -427,6 +467,13 @@ export default function Settings({
                       ))}
                     </View>
                   )}
+                  <View style={s.rule} />
+                  <Row
+                    icon={HeartHandshake}
+                    label="共同空间"
+                    detail="管理空间、邀请家人和移动对话"
+                    onPress={() => go("space")}
+                  />
                 </View>
                 <Text style={s.heading}>转写与总结</Text>
                 <View style={s.card}>
@@ -453,10 +500,20 @@ export default function Settings({
                 <View style={[s.row, { alignItems: "flex-start" }]}>
                   <ShieldCheck color={c.green} size={18} />
                   <Text style={[s.note, s.grow]}>
-                    只有你的账号可以回看对话。成员档案仅用于标注发言，围炉不注册声纹。
+                    私密对话仅自己可见。只有选入共同空间的对话才会分享。成员档案仅用于标注发言，围炉不注册声纹。
                   </Text>
                 </View>
               </>
+            )}
+            {page === "space" && (
+              <SpacePanel
+                spaces={spaces}
+                changed={onSpaceChange}
+                navigation={spaceBack}
+                scrollTop={() =>
+                  scroll.current?.scrollTo({ y: 0, animated: false })
+                }
+              />
             )}
             {page === "family" && (
               <>
@@ -491,7 +548,12 @@ export default function Settings({
             {page === "member" && (
               <>
                 <View style={s.center}>
-                  <Avatar member={person} size={92} />
+                  <EditableAvatar
+                    member={person}
+                    preview={photo}
+                    disabled={busy}
+                    onSave={async (data) => setPhoto(data)}
+                  />
                 </View>
                 <View style={s.card}>
                   <Field
@@ -500,15 +562,20 @@ export default function Settings({
                     hint="你平时怎么称呼对方？"
                     set={(name) => setPerson({ ...person, name })}
                   />
-                  <Text style={s.note}>头像</Text>
+                  <Text style={s.note}>使用表情或首字</Text>
                   <View style={wrap}>
                     {avatars.map((a) => (
                       <Pressable
                         key={a}
                         accessibilityLabel={a || "使用首字"}
                         accessibilityRole="button"
-                        accessibilityState={{ selected: a === person.avatar }}
-                        onPress={() => setPerson({ ...person, avatar: a })}
+                        accessibilityState={{
+                          selected: !hasPhoto && a === person.avatar,
+                        }}
+                        onPress={() => {
+                          setPhoto(null);
+                          setPerson({ ...person, avatar: a });
+                        }}
                         style={[
                           s.center,
                           {
@@ -516,7 +583,9 @@ export default function Settings({
                             height: 46,
                             borderRadius: 15,
                             backgroundColor:
-                              a === person.avatar ? c.light : c.paper,
+                              !hasPhoto && a === person.avatar
+                                ? c.light
+                                : c.paper,
                           },
                         ]}
                       >

@@ -1,15 +1,22 @@
-export type User = { id: string; name: string; email: string };
+export type User = {
+  id: string;
+  name: string;
+  email: string;
+  photoId?: string | null;
+};
 export type Member = {
   id: string;
   name: string;
   color: string;
   avatar: string;
+  photoId?: string | null;
 };
 export type Sentence = {
   id: string;
   startMs: number;
   endMs: number;
   speaker: string;
+  speakerName?: string | null;
   memberId: string | null;
   text: string;
 };
@@ -28,6 +35,10 @@ export const labels = {
   failed: "处理遇到问题",
 } as const;
 export type Conversation = {
+  readOnly?: boolean;
+  ownerName?: string;
+  spaceId?: string | null;
+  spaceName?: string | null;
   id: string;
   title: string;
   startedAt: string;
@@ -41,6 +52,7 @@ export type Conversation = {
 export type Detail = Conversation & {
   sentences: Sentence[];
   summary: Summary | null;
+  reviewMode?: "summary" | "excerpts" | null;
 };
 export type Services = {
   version: string;
@@ -49,6 +61,9 @@ export type Services = {
   route: { providerId: string; model: string } | null;
 };
 export type Draft = {
+  spaceId?: string | null;
+  spaceName?: string | null;
+  partnerName?: string | null;
   title: string;
   memberIds: string[];
   settingsVersion: string | null;
@@ -91,7 +106,7 @@ export function destinations(cfg: Services | null, summaryOnly = false) {
       : "暂不生成总结。";
   if (summaryOnly) return summary;
   return (
-    "原声保存在私人云端。" +
+    "原声会保存在云端。" +
     (cfg?.speechConfigured
       ? "阿里云听悟负责转写，" + summary
       : "暂不发送给转写或总结服务。")

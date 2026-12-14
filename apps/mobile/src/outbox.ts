@@ -131,6 +131,8 @@ export function send(user: string, id: string, recoveredDuration?: number) {
       sizeBytes: info.size,
       md5: info.md5,
       settingsVersion: item.settingsVersion,
+      // Never use the current account preference when retrying an older recording.
+      spaceId: item.spaceId ?? null,
     });
     if (result.uploadUrl) {
       assertOwner(user);
