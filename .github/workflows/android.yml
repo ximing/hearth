@@ -58,7 +58,8 @@ jobs:
           tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$tools" sign --ks "$store" --ks-type PKCS12 --ks-key-alias hearth --ks-pass env:STORE_PASSWORD --out "$apk" unsigned.apk
           "$tools" verify --verbose --print-certs "$apk" | tee report
-          grep -Fxi 'Signer #1 certificate SHA-256 digest: 55a2c8764aadad5ffd2ca2fdc2c5944db458a4b6f5ad946b2311d111a58939a2' report
+          fingerprints=$(awk '/certificate SHA-256 digest:/ {print tolower($NF)}' report | sort -u)
+          test "$fingerprints" = '55a2c8764aadad5ffd2ca2fdc2c5944db458a4b6f5ad946b2311d111a58939a2'
           "$(dirname "$tools")/aapt" dump badging "$apk" > badging
           grep "^package: name='plus.aimo.hearth' " badging
           sha256sum "$apk" > SHA256SUMS

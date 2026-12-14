@@ -2,7 +2,7 @@
   "expo": {
     "name": "围炉",
     "slug": "hearth",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "icon": "./assets/icon.png",
     "splash": {
       "image": "./assets/splash.png",
@@ -14,7 +14,7 @@
     "userInterfaceStyle": "light",
     "android": {
       "package": "plus.aimo.hearth",
-      "versionCode": 1,
+      "versionCode": 2,
       "allowBackup": false,
       "permissions": [
         "android.permission.VIBRATE",
