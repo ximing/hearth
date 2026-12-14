@@ -68,7 +68,13 @@ test("transcript evidence and consensus", () => {
       }),
       lines,
     );
-  assert.throws(() => result("99"));
+  const rejected = result("99");
+  assert.equal(rejected.excerptReason, "filtered");
+  assert.deepEqual(rejected.agreements, []);
+  assert.deepEqual(
+    render(rejected, lines, [])!.views.map((p) => p.sentenceIds),
+    [["1"], ["2"]],
+  );
   assert.equal(result("1").open.length, 1);
   assert.equal(result("2").agreements.length, 0);
   assert.equal(
@@ -238,7 +244,10 @@ test("login, personal settings, upload, jobs, corrections, deletion and concurre
     },
     chat: async () => {
       chat++;
-      return chat === 1 ? "invalid" : JSON.stringify(summary);
+      if (chat === 1) return "invalid";
+      return JSON.stringify(
+        chat === 2 ? { ...summary, agreements: [] } : summary,
+      );
     },
   };
   async function process() {
@@ -258,6 +267,14 @@ test("login, personal settings, upload, jobs, corrections, deletion and concurre
   await process();
   assert.equal((await api("GET", path)).status, "done");
   assert.equal(submitted, 1);
+  const brief = await api("GET", path);
+  assert.equal(brief.error, null);
+  assert.deepEqual(brief.summary.agreements, []);
+  assert.deepEqual(
+    brief.summary.views.map((p: any) => p.sentenceIds),
+    [["1"], ["2"]],
+  );
+  assert.match(brief.summary.views[0].text, /原话摘录/);
   assert.equal((await retry()).status, "summarizing");
   await process();
   assert.equal((await api("GET", path)).status, "done");
@@ -379,4 +396,57 @@ test("keep the original subjects when one sentence includes a suggestion for som
   ]);
   assert.deepEqual(parsed.actions, []);
   assert.deepEqual(render(raw, lines, []), render(parsed, lines, []));
+});
+
+test("empty result renders real, editable quotes without making up agreements or tasks", () => {
+  const lines = parseSentences(transcript);
+  const empty = { ...summary, agreements: [] };
+  const saved = parseSummary(JSON.stringify(empty), lines);
+  assert.equal(saved.excerptReason, "empty");
+  assert.deepEqual(saved.views, []);
+  assert.throws(() => parseSummary("{}", lines));
+  assert.throws(() => parseSummary(JSON.stringify(empty), []));
+  const rejected = parseSummary(
+    JSON.stringify({ ...empty, actions: [{ text: "虚构行动" }] }),
+    lines,
+  );
+  assert.equal(rejected.excerptReason, "filtered");
+  lines[0].text = "更正后的话";
+  lines[0].memberId = "a";
+  const reloaded = render(saved, lines, [
+    { id: "a", name: "小林", color: "#fff", avatar: "" },
+  ])!;
+  assert.equal(reloaded.views[0].text, "小林 · 原话摘录 · 「更正后的话」");
+  assert.deepEqual(reloaded.actions, []);
+  assert.deepEqual(reloaded.open, []);
+  assert.deepEqual(reloaded.agreements, []);
+  assert.deepEqual(reloaded.views[0].sentenceIds, ["1"]);
+  const injected = parseSummary(
+    JSON.stringify({ ...summary, excerptReason: "legacy" }),
+    lines,
+  );
+  assert.equal(injected.excerptReason, undefined);
+});
+test("excerpt links remain bounded, chronological and cover the first and last line", () => {
+  const line = parseSentences(transcript)[0];
+  for (const n of [1, 6, 50]) {
+    const lines = Array.from({ length: n }, (_, i) => ({
+      ...line,
+      id: String(i + 1),
+    }));
+    const saved = parseSummary(
+      JSON.stringify({ ...summary, agreements: [] }),
+      lines,
+    );
+    const ids = render(saved, lines, [])!
+      .views.flatMap((p) => p.sentenceIds)
+      .map(Number);
+    assert.equal(ids.length, Math.min(n, 6));
+    assert.deepEqual(
+      ids,
+      [...new Set(ids)].sort((a, b) => a - b),
+    );
+    assert.equal(ids[0], 1);
+    assert.equal(ids.at(-1), n);
+  }
 });

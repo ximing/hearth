@@ -36,7 +36,11 @@ const summary = z.object({
   open: points,
   actions: points,
 });
-export type Summary = z.infer<typeof summary>;
+// Only server code can set this marker. Never accept fallback text from a model.
+type Sections = z.infer<typeof summary>;
+export type Summary = Sections & {
+  excerptReason?: "empty" | "filtered" | "legacy";
+};
 const word = z.object({
   SentenceId: z.coerce.string(),
   Start: z.number().min(0),
@@ -107,24 +111,52 @@ export function summaryInput(lines: Sentence[]) {
     }),
   );
 }
-export function parseSummary(text: string, lines: Sentence[]) {
-  const result = summary.parse(
-    JSON.parse(
-      text
-        .trim()
-        .replace(/^```(?:json)?\s*/i, "")
-        .replace(/```$/, ""),
-    ),
+export function parseSummary(text: string, lines: Sentence[]): Summary {
+  const raw = JSON.parse(
+    text
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/```$/, ""),
   );
-  const checked = supported(result, lines);
-  if (!Object.values(checked).some((items) => items.length))
-    throw new Fault(
-      "SUMMARY_EVIDENCE",
-      "回顾缺少可核对的原话，请重试或更换模型",
-    );
-  return checked;
+  // Invalid JSON or missing sections are still processing errors. A model can
+  // legitimately have nothing to extract from a greeting or a mic check.
+  const checked = supported(summary.parse(raw), lines);
+  if (Object.values(checked).some((items) => items.length)) return checked;
+  const hadCandidates = Object.keys(checked).some((key) => raw[key].length > 0);
+  return excerptSummary(lines, hadCandidates ? "filtered" : "empty");
 }
-function supported(result: Summary, lines: Sentence[]) {
+
+export function excerptSummary(
+  lines: Sentence[],
+  reason: NonNullable<Summary["excerptReason"]>,
+): Summary {
+  if (!lines.some((line) => line.text.trim()))
+    throw new Fault("NO_VOICE", "没有检测到清晰的发言");
+  return {
+    views: [],
+    agreements: [],
+    open: [],
+    actions: [],
+    excerptReason: reason,
+  };
+}
+
+// Resolve quotes and names from the current transcript, even after a correction.
+// Existing clients can seek to these points using the ordinary view links.
+function excerpts(lines: Sentence[]) {
+  const candidates = lines.filter((l) => l.text.trim());
+  const count = Math.min(candidates.length, 6);
+  return Array.from({ length: count }, (_, i) => {
+    const index =
+      count === 1 ? 0 : Math.round((i * (candidates.length - 1)) / (count - 1));
+    const line = candidates[index];
+    const chars = Array.from(line.text.trim());
+    const quote =
+      chars.length > 180 ? chars.slice(0, 180).join("") + "…" : chars.join("");
+    return { text: "原话摘录 · 「" + quote + "」", sentenceIds: [line.id] };
+  });
+}
+function supported(result: Sections, lines: Sentence[]) {
   const byId = new Map(lines.map((l) => [l.id, l]));
   for (const section of Object.values(result)) {
     for (const p of section) {
@@ -181,7 +213,7 @@ function supported(result: Summary, lines: Sentence[]) {
   return checkConsensus(result, lines);
 }
 // Mapping two original labels to one person can invalidate a previous agreement.
-function checkConsensus(result: Summary, lines: Sentence[]) {
+function checkConsensus(result: Sections, lines: Sentence[]) {
   const byId = new Map(lines.map((l) => [l.id, l]));
   result.agreements = result.agreements.filter((p) => {
     const ids = new Set(
@@ -212,6 +244,7 @@ export function render(
     ]),
   );
   const result = supported(summary.parse(raw), lines);
+  if (raw.excerptReason) result.views = excerpts(lines);
   for (const section of [result.views, result.agreements, result.actions]) {
     for (const p of section) {
       const names = [
