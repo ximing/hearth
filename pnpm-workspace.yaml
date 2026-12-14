@@ -1,0 +1,7 @@
+packages:
+  - apps/*
+onlyBuiltDependencies:
+  - esbuild
+
+patchedDependencies:
+  expo-audio@1.1.1: patches/expo-audio-1.1.1.patch

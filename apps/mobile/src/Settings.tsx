@@ -1,0 +1,825 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  BackHandler,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import {
+  AudioLines,
+  ChevronRight,
+  Check,
+  Feather,
+  LogOut,
+  Plus,
+  ShieldCheck,
+  UsersRound,
+  SlidersHorizontal,
+  type LucideIcon,
+} from "lucide-react-native";
+import { api, message } from "./api";
+import { s, c, Avatar, Tag, Button, Top, QuietLink } from "./ui";
+import type { Member, User, Services } from "./model";
+
+type Provider = {
+  id: string;
+  label: string;
+  baseUrl: string;
+  models: string[];
+  temperature: number;
+  apiKeySet: boolean;
+};
+type Config = Omit<Services, "providers"> & { providers: Provider[] };
+type Panel =
+  "mine" | "family" | "member" | "ai" | "provider" | "speech" | "route";
+type Props = {
+  user: User;
+  onClose: () => void;
+  onSignOut: () => void;
+  initialSection?: "family" | "ai" | "speech";
+};
+const palettes = [
+  "#B94929",
+  "#526C56",
+  "#526A87",
+  "#965777",
+  "#876332",
+  "#665B90",
+];
+const avatars = ["", "🌲", "🐻", "🦊", "🐳", "🌙", "🍊", "🌻", "🐈", "🐼"];
+const presets = [
+  [
+    "阿里云百炼",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "qwen-plus-2025-12-01",
+  ],
+  ["DeepSeek", "https://api.deepseek.com/v1", ""],
+  ["火山方舟", "https://ark.cn-beijing.volces.com/api/v3", ""],
+  ["自定义", "", ""],
+];
+const titles = {
+  mine: "我的",
+  family: "家庭成员",
+  member: "成员档案",
+  ai: "总结模型",
+  provider: "供应商设置",
+  speech: "语音转写",
+  route: "选择总结模型",
+};
+const parent: Record<Panel, Panel> = {
+  mine: "mine",
+  family: "mine",
+  ai: "mine",
+  member: "family",
+  provider: "ai",
+  speech: "mine",
+  route: "ai",
+};
+const wrap = {
+  flexDirection: "row" as const,
+  flexWrap: "wrap" as const,
+  gap: 9,
+};
+function Row({
+  label,
+  detail,
+  icon: Icon,
+  member,
+  onPress,
+  active,
+}: {
+  label: string;
+  detail?: string;
+  icon?: LucideIcon;
+  member?: Member;
+  onPress: () => void;
+  active?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [
+        s.row,
+        { minHeight: 55, opacity: pressed ? 0.55 : 1 },
+      ]}
+    >
+      {member ? (
+        <Avatar member={member} size={45} />
+      ) : Icon ? (
+        <View
+          style={[
+            s.center,
+            {
+              borderRadius: 17,
+              width: 45,
+              height: 45,
+              backgroundColor: active ? c.leaf : c.light,
+            },
+          ]}
+        >
+          <Icon size={22} color={active ? c.green : c.warm} />
+        </View>
+      ) : null}
+      <View style={s.grow}>
+        <Text style={[s.body, s.bold]}>{label}</Text>
+        {!!detail && (
+          <Text numberOfLines={2} style={s.note}>
+            {detail}
+          </Text>
+        )}
+      </View>
+      {active && !Icon ? (
+        <Check size={18} color={c.green} />
+      ) : (
+        <ChevronRight size={18} color={c.soft} />
+      )}
+    </Pressable>
+  );
+}
+function Field({
+  label,
+  value,
+  set,
+  hint,
+  secret = false,
+  decimal = false,
+}: {
+  label: string;
+  value: string;
+  set: (v: string) => void;
+  hint?: string;
+  secret?: boolean;
+  decimal?: boolean;
+}) {
+  return (
+    <View>
+      <Text style={s.note}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        style={s.input}
+        placeholder={hint}
+        placeholderTextColor="#93857A"
+        secureTextEntry={secret}
+        autoComplete="off"
+        importantForAutofill="no"
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType={decimal ? "decimal-pad" : "default"}
+        value={value}
+        onChangeText={set}
+      />
+    </View>
+  );
+}
+function confirm(title: string, body: string, label: string, fn: () => void) {
+  Alert.alert(title, body, [
+    { text: "取消", style: "cancel" },
+    { text: label, onPress: fn, style: "destructive" },
+  ]);
+}
+
+export default function Settings({
+  user,
+  onClose,
+  onSignOut,
+  initialSection,
+}: Props) {
+  const [page, setPage] = useState<Panel>(initialSection || "mine");
+  const [cfg, setCfg] = useState<Config>();
+  const [members, setMembers] = useState<Member[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const lock = useRef(false);
+  const [person, setPerson] = useState<Member>({
+    id: "",
+    name: "",
+    avatar: "",
+    color: palettes[0],
+  });
+  const [provider, setProvider] = useState<Provider>();
+  const [label, setLabel] = useState(""),
+    [base, setBase] = useState(""),
+    [models, setModels] = useState("");
+  const [temp, setTemp] = useState("0.25"),
+    [secret, setSecret] = useState(""),
+    [ak, setAk] = useState(""),
+    [appKey, setAppKey] = useState("");
+  const route = cfg?.route;
+  const selected = cfg?.providers.find((p) => p.id === route?.providerId);
+  const go = (next: Panel) => {
+    setPage(next);
+    setSecret("");
+    setAk("");
+    setAppKey("");
+    setErr("");
+  };
+  const back = () => {
+    if (!lock.current) {
+      if (page === "mine" || page === initialSection) onClose();
+      else go(parent[page]);
+    }
+  };
+  useEffect(() => {
+    const h = BackHandler.addEventListener("hardwareBackPress", () => {
+      back();
+      return true;
+    });
+    return () => h.remove();
+  });
+  async function run(action: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setErr("");
+    try {
+      await action();
+    } catch (e) {
+      setErr(message(e));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  const load = () =>
+    run(async () => {
+      const [people, config] = await Promise.all([
+        api<Member[]>("/api/members"),
+        api<Config>("/api/settings"),
+      ]);
+      setMembers(people);
+      setCfg(config);
+    });
+  useEffect(() => {
+    void load();
+  }, [user.id]);
+  const change = (url: string, method: string, body: unknown, next: Panel) =>
+    run(async () => {
+      const updated = await api<Config>("/api/settings/" + url, method, body);
+      setCfg(updated);
+      if (initialSection === "speech" && page === "speech") onClose();
+      else go(next);
+    });
+  const test = (url: string, body: object, success: string) =>
+    run(async () => {
+      await api("/api/settings/" + url + "/test", "POST", body);
+      Alert.alert("连接成功", success);
+    });
+  function editPerson(m?: Member) {
+    setPerson(
+      m || {
+        id: "",
+        name: "",
+        color: palettes[members.length % palettes.length],
+        avatar: "",
+      },
+    );
+    go("member");
+  }
+  function savePerson(remove = false) {
+    return run(async () => {
+      const { id, name, color, avatar } = person;
+      const path = "/api/members" + (id ? "/" + id : "");
+      if (remove) {
+        await api(path, "DELETE");
+        setMembers((list) => list.filter((m) => m.id !== id));
+      } else {
+        const saved = await api<Member>(path, id ? "PATCH" : "POST", {
+          name: name.trim(),
+          color,
+          avatar,
+        });
+        setMembers((list) =>
+          id ? list.map((m) => (m.id === id ? saved : m)) : [...list, saved],
+        );
+      }
+      go("family");
+    });
+  }
+  function preset(i: number) {
+    const [title, url, model] = presets[i];
+    setLabel(url ? title : "");
+    setBase(url);
+    setModels(model);
+    setSecret("");
+  }
+  function editProvider(p?: Provider) {
+    go("provider");
+    setProvider(p);
+    if (!p) {
+      preset(0);
+      setTemp("0.25");
+      return;
+    }
+    setLabel(p.label);
+    setBase(p.baseUrl);
+    setModels(p.models.join(", "));
+    setTemp(String(p.temperature ?? 0.25));
+  }
+  const list = [
+    ...new Set(
+      models
+        .trim()
+        .split(/[，,\s]+/)
+        .filter(Boolean),
+    ),
+  ];
+  const path = provider ? "providers/" + provider.id : "providers";
+  const needsKey = !provider || provider.baseUrl !== base.trim();
+  const canSave = !!(
+    label.trim() &&
+    list.length &&
+    base.startsWith("https://") &&
+    (!needsKey || secret.trim()) &&
+    temp.trim() &&
+    Number(temp) >= 0 &&
+    Number(temp) <= 2
+  );
+  const saveProvider = () =>
+    change(
+      path,
+      provider ? "PATCH" : "POST",
+      {
+        label: label.trim(),
+        baseUrl: base.trim(),
+        models: list,
+        temperature: Number(temp),
+        ...(secret.trim() ? { apiKey: secret.trim() } : {}),
+      },
+      "ai",
+    );
+  const speech = cfg?.speechConfigured;
+  const testSummary = (id: string, model: string) =>
+    Alert.alert(
+      "测试模型",
+      "发送一条简短测试消息，可能产生少量费用。不会发送家庭对话。",
+      [
+        { text: "取消" },
+        {
+          text: "测试",
+          onPress: () => test("providers/" + id, { model }, "已收到模型回复。"),
+        },
+      ],
+    );
+  return (
+    <KeyboardAvoidingView
+      style={[s.grow, { backgroundColor: c.paper }]}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
+      {page !== "mine" && <Top title={titles[page]} onBack={back} />}
+      <ScrollView
+        key={page}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[
+          s.page,
+          { paddingTop: page === "mine" ? 24 : 8, paddingBottom: 80 },
+        ]}
+      >
+        {page === "mine" && (
+          <View style={s.row}>
+            <View style={s.grow}>
+              <Text style={s.label}>HEARTH / 围炉</Text>
+              <Text style={[s.title, { marginTop: 6 }]}>
+                {user.name || "我的围炉"}
+              </Text>
+              <Text style={s.note}>{user.email || "统一账号已登录"}</Text>
+            </View>
+            <Avatar size={68} label={Array.from(user.name || "我")[0]} />
+          </View>
+        )}
+        {!cfg ? (
+          busy ? (
+            <ActivityIndicator color={c.warm} />
+          ) : (
+            <Button label="重新加载设置" onPress={load} />
+          )
+        ) : (
+          <>
+            {page === "mine" && (
+              <>
+                <View style={s.card}>
+                  <Row
+                    label="家庭成员"
+                    icon={UsersRound}
+                    detail={
+                      members.length
+                        ? members.map((m) => m.name).join("、")
+                        : "为一起聊天的人添加昵称"
+                    }
+                    onPress={() => go("family")}
+                  />
+                  {!!members.length && (
+                    <View style={wrap}>
+                      {members.map((m) => (
+                        <Pressable
+                          key={m.id}
+                          accessibilityLabel={"编辑" + m.name}
+                          onPress={() => editPerson(m)}
+                        >
+                          <Avatar member={m} size={40} />
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
+                </View>
+                <Text style={s.heading}>转写与总结</Text>
+                <View style={s.card}>
+                  <Row
+                    icon={AudioLines}
+                    label="语音转写"
+                    active={speech}
+                    detail={speech ? "通义听悟 · 已配置" : "配置个人听悟项目"}
+                    onPress={() => go("speech")}
+                  />
+                  <View style={s.rule} />
+                  <Row
+                    icon={Feather}
+                    label="总结模型"
+                    active={!!selected}
+                    detail={
+                      selected
+                        ? selected.label + " · " + route?.model
+                        : "选择供应商与模型"
+                    }
+                    onPress={() => go("ai")}
+                  />
+                </View>
+                <View style={[s.row, { alignItems: "flex-start" }]}>
+                  <ShieldCheck color={c.green} size={18} />
+                  <Text style={[s.note, s.grow]}>
+                    只有你的账号可以回看对话。成员档案仅用于标注发言，围炉不注册声纹。
+                  </Text>
+                </View>
+              </>
+            )}
+            {page === "family" && (
+              <>
+                <Text style={s.note}>
+                  为每个人选个头像。每次转写后，试听一句，再把发言关联到这里的成员。
+                </Text>
+                {members.length ? (
+                  <View style={s.card}>
+                    {members.map((m) => (
+                      <Row
+                        member={m}
+                        key={m.id}
+                        label={m.name}
+                        onPress={() => editPerson(m)}
+                      />
+                    ))}
+                  </View>
+                ) : (
+                  <View style={[s.card, s.center, { paddingVertical: 38 }]}>
+                    <UsersRound size={42} color={c.green} />
+                    <Text style={s.heading}>今天和谁一起聊？</Text>
+                    <Text style={s.note}>可以从你自己开始。</Text>
+                  </View>
+                )}
+                <Button
+                  icon={Plus}
+                  label="添加成员"
+                  onPress={() => editPerson()}
+                />
+              </>
+            )}
+            {page === "member" && (
+              <>
+                <View style={s.center}>
+                  <Avatar member={person} size={92} />
+                </View>
+                <View style={s.card}>
+                  <Field
+                    label="昵称"
+                    value={person.name}
+                    hint="你平时怎么称呼对方？"
+                    set={(name) => setPerson({ ...person, name })}
+                  />
+                  <Text style={s.note}>头像</Text>
+                  <View style={wrap}>
+                    {avatars.map((a) => (
+                      <Pressable
+                        key={a}
+                        accessibilityLabel={a || "使用首字"}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: a === person.avatar }}
+                        onPress={() => setPerson({ ...person, avatar: a })}
+                        style={[
+                          s.center,
+                          {
+                            width: 46,
+                            height: 46,
+                            borderRadius: 15,
+                            backgroundColor:
+                              a === person.avatar ? c.light : c.paper,
+                          },
+                        ]}
+                      >
+                        <Text style={{ fontSize: a ? 22 : 13, color: c.ink }}>
+                          {a || "首字"}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <Text style={s.note}>代表色</Text>
+                  <View style={wrap}>
+                    {palettes.map((color, i) => (
+                      <Pressable
+                        key={color}
+                        accessibilityLabel={
+                          ["炉红", "松绿", "湖蓝", "莓紫", "赭黄", "丁香"][i]
+                        }
+                        accessibilityRole="button"
+                        accessibilityState={{
+                          selected: color === person.color,
+                        }}
+                        style={[
+                          s.center,
+                          {
+                            backgroundColor: color,
+                            width: 41,
+                            height: 41,
+                            borderRadius: 21,
+                          },
+                        ]}
+                        onPress={() => setPerson({ ...person, color })}
+                      >
+                        {color === person.color && (
+                          <Check size={18} color={c.card} />
+                        )}
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+                <Button
+                  loading={busy}
+                  disabled={!person.name.trim()}
+                  label="保存成员"
+                  onPress={() => savePerson()}
+                />
+                {!!person.id && (
+                  <QuietLink
+                    label="移除成员"
+                    onPress={() =>
+                      confirm(
+                        "移除成员？",
+                        "这会影响关联的发言，原始录音仍会保留。",
+                        "移除",
+                        () => savePerson(true),
+                      )
+                    }
+                  />
+                )}
+              </>
+            )}
+            {page === "speech" && (
+              <>
+                <Text style={s.heading}>阿里云 · 通义听悟</Text>
+                <Text style={s.note}>
+                  使用你的听悟项目做会后转写。请使用仅有听悟任务权限的 RAM
+                  用户，不要填写阿里云主账号密钥。
+                </Text>
+                {speech && (
+                  <View style={[s.card, { backgroundColor: c.leaf }]}>
+                    <Text style={[s.body, s.bold]}>已保存个人配置</Text>
+                    <Button
+                      quiet
+                      label="验证已保存的访问权限"
+                      loading={busy}
+                      onPress={() =>
+                        test(
+                          "speech",
+                          {},
+                          "签名和访问权限有效。项目 AppKey 需在首次实际转写时验证。",
+                        )
+                      }
+                    />
+                  </View>
+                )}
+                <View style={s.card}>
+                  <Text style={s.heading}>
+                    {speech ? "更新凭据" : "配置凭据"}
+                  </Text>
+                  <Field
+                    label="项目 AppKey"
+                    value={appKey}
+                    set={setAppKey}
+                    secret
+                  />
+                  <Field label="AccessKey ID" value={ak} set={setAk} secret />
+                  <Field
+                    label="AccessKey Secret"
+                    value={secret}
+                    set={setSecret}
+                    secret
+                  />
+                </View>
+                <Button
+                  label="保存转写设置"
+                  loading={busy}
+                  disabled={!appKey.trim() || !ak.trim() || !secret.trim()}
+                  onPress={() =>
+                    change(
+                      "speech",
+                      "PUT",
+                      {
+                        appKey: appKey.trim(),
+                        accessKeyId: ak.trim(),
+                        accessKeySecret: secret.trim(),
+                      },
+                      "mine",
+                    )
+                  }
+                />
+                {speech && (
+                  <QuietLink
+                    label="移除转写配置"
+                    onPress={() =>
+                      confirm(
+                        "停止使用听悟？",
+                        "移除后仍可录音和回听，未提交的转写将暂停。",
+                        "移除",
+                        () => change("speech", "DELETE", undefined, "mine"),
+                      )
+                    }
+                  />
+                )}
+              </>
+            )}
+            {page === "ai" && (
+              <>
+                <View style={s.card}>
+                  <Row
+                    icon={Feather}
+                    active={!!selected}
+                    label={selected?.label || "选择总结模型"}
+                    detail={route?.model || "添加供应商后，选择用于回顾的模型"}
+                    onPress={() =>
+                      cfg.providers.length ? go("route") : editProvider()
+                    }
+                  />
+                  {selected && route && (
+                    <Button
+                      quiet
+                      label="测试当前模型"
+                      loading={busy}
+                      onPress={() => testSummary(selected.id, route.model)}
+                    />
+                  )}
+                </View>
+                <Text style={s.heading}>我的供应商</Text>
+                {!!cfg.providers.length && (
+                  <View style={s.card}>
+                    {cfg.providers.map((p) => (
+                      <Row
+                        key={p.id}
+                        icon={SlidersHorizontal}
+                        label={p.label}
+                        detail={p.models.join("、")}
+                        onPress={() => editProvider(p)}
+                      />
+                    ))}
+                  </View>
+                )}
+                <Button
+                  icon={Plus}
+                  label="添加供应商"
+                  onPress={() => editProvider()}
+                />
+                <Text style={s.note}>
+                  总结只发送必要的转写文本和发言人代号。服务费用由你选择的供应商收取。
+                </Text>
+              </>
+            )}
+            {page === "route" &&
+              cfg.providers.map((p) => (
+                <View style={s.card} key={p.id}>
+                  <Text style={s.label}>{p.label}</Text>
+                  {p.models.map((model) => (
+                    <Row
+                      key={model}
+                      label={model}
+                      active={
+                        p.id === route?.providerId && model === route.model
+                      }
+                      onPress={() =>
+                        change(
+                          "route",
+                          "PUT",
+                          { providerId: p.id, model },
+                          "ai",
+                        )
+                      }
+                    />
+                  ))}
+                </View>
+              ))}
+            {page === "provider" && (
+              <>
+                {!provider && (
+                  <View style={wrap}>
+                    {presets.map(([name, url], i) => (
+                      <Tag
+                        label={name}
+                        key={name}
+                        active={
+                          url
+                            ? url === base
+                            : !presets.some((a) => a[1] && a[1] === base)
+                        }
+                        onPress={() => preset(i)}
+                      />
+                    ))}
+                  </View>
+                )}
+                <View style={s.card}>
+                  <Field
+                    label="显示名称"
+                    value={label}
+                    set={setLabel}
+                    hint="我的供应商"
+                  />
+                  <Field
+                    label="兼容 OpenAI 的服务地址"
+                    value={base}
+                    set={(v) => {
+                      setBase(v);
+                      setSecret("");
+                    }}
+                    hint="https://…/v1"
+                  />
+                  <Field
+                    secret
+                    label="API Key"
+                    value={secret}
+                    set={setSecret}
+                    hint={needsKey ? "请输入密钥" : "已加密保存，留空不修改"}
+                  />
+                  <Field
+                    label="模型 ID · 多个用逗号分隔"
+                    value={models}
+                    set={setModels}
+                    hint="填写服务商提供的模型 ID"
+                  />
+                  <Field
+                    label="采样温度 · 0 到 2"
+                    value={temp}
+                    decimal
+                    set={setTemp}
+                  />
+                </View>
+                <Text style={s.note}>
+                  请核实服务在中国大陆处理数据。更换服务地址需重新输入密钥。
+                </Text>
+                <Button
+                  label="保存供应商"
+                  loading={busy}
+                  disabled={!canSave}
+                  onPress={saveProvider}
+                />
+                {provider && (
+                  <QuietLink
+                    label="删除供应商"
+                    onPress={() =>
+                      confirm(
+                        "删除供应商？",
+                        "使用此配置的总结将停止，已生成的回顾会保留。",
+                        "删除",
+                        () => change(path, "DELETE", undefined, "ai"),
+                      )
+                    }
+                  />
+                )}
+              </>
+            )}
+          </>
+        )}
+        {!!err && (
+          <Text accessibilityRole="alert" style={[s.body, { color: c.warm }]}>
+            {err}
+          </Text>
+        )}
+        {page === "mine" && (
+          <Button
+            quiet
+            icon={LogOut}
+            label="退出登录"
+            onPress={() =>
+              confirm(
+                "退出当前账号？",
+                "重新登录该账号后，才能继续上传未完成的录音。",
+                "退出登录",
+                onSignOut,
+              )
+            }
+          />
+        )}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}

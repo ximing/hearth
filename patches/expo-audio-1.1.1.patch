@@ -1,0 +1,17 @@
+diff --git a/android/src/main/java/expo/modules/audio/AudioModule.kt b/android/src/main/java/expo/modules/audio/AudioModule.kt
+--- a/android/src/main/java/expo/modules/audio/AudioModule.kt
++++ b/android/src/main/java/expo/modules/audio/AudioModule.kt
+@@ -246,12 +246,7 @@
+           }
+         }
+ 
+-        recorders.values.forEach { recorder ->
+-          if (recorder.isPaused) {
+-            recorder.record()
+-          }
+-        }
+-
++        // Hearth requires an explicit user action to resume microphone capture.
+         if (shouldRouteThroughEarpiece) {
+           updatePlaySoundThroughEarpiece(true)
+         }

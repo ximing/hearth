@@ -1,0 +1,71 @@
+name: Android release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm install --global pnpm@10.22.0 && pnpm install --frozen-lockfile
+      - run: pnpm typecheck && pnpm test
+      - name: Build bundled ARM64 release
+        run: bash scripts/release-apk.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          path: artifacts/unsigned.apk
+          name: unsigned
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: android-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned
+      - name: Sign and verify APK
+        env:
+          SIGNING_STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          store="$RUNNER_TEMP/hearth.p12"
+          trap 'rm -f "$store"' EXIT
+          printf %s "$SIGNING_STORE" | base64 -d > "$store"
+          unset SIGNING_STORE
+          apk="Hearth-$GITHUB_REF_NAME-arm64.apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$tools" sign --ks "$store" --ks-type PKCS12 --ks-key-alias hearth --ks-pass env:STORE_PASSWORD --out "$apk" unsigned.apk
+          "$tools" verify --verbose --print-certs "$apk" | tee report
+          grep -Fxi 'Signer #1 certificate SHA-256 digest: 55a2c8764aadad5ffd2ca2fdc2c5944db458a4b6f5ad946b2311d111a58939a2' report
+          "$(dirname "$tools")/aapt" dump badging "$apk" > badging
+          grep "^package: name='plus.aimo.hearth' " badging
+          sha256sum "$apk" > SHA256SUMS
+      - name: Publish signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --title "Hearth · 围炉 $GITHUB_REF_NAME" --notes 'Android ARM64 正式签名版。使用统一登录账号，录音前请征得所有参与者同意。听悟与总结服务由发起账号配置。' \
+            "Hearth-$GITHUB_REF_NAME-arm64.apk" SHA256SUMS
