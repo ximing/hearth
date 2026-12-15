@@ -6,7 +6,7 @@ import { type Storage } from "./storage.js";
 import { type Conversation, due, target } from "./state.js";
 import { readSettings } from "./settings.js";
 import { instruction, summaryInput, parseSummary } from "./transcript.js";
-import { submit, poll, chat } from "./vendor.js";
+import { submit, poll, chat, type ModelMetrics } from "./vendor.js";
 
 export type AI = {
   submit: typeof submit;
@@ -23,12 +23,12 @@ export async function tick(
 ) {
   const lease = randomUUID();
   // The lease guards every update against cancellation, stale completions and parallel workers.
-  const job = await first<Conversation>(
+  const job = await first<Conversation & { prior_lease: string | null }>(
     db,
     sql`WITH next AS (
-    SELECT id FROM conversations WHERE due<=now() ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED
+    SELECT id,lease AS prior_lease FROM conversations WHERE due<=now() ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED
   ) UPDATE conversations AS c SET lease=${lease},due=now()+interval '3 minutes'
-  FROM next WHERE c.id=next.id RETURNING c.*`,
+  FROM next WHERE c.id=next.id RETURNING c.*,next.prior_lease`,
   );
   if (!job) return false;
   const current = sql`id=${job.id} AND lease=${lease} AND NOT deleted`;
@@ -100,13 +100,48 @@ export async function tick(
     } else if (!speech && s.route) {
       const p = s.providers.find((p) => p.id === s.route!.providerId);
       if (!p) throw new Fault("MODEL", "请重新选择模型");
-      const output = await ai.chat(
-        p,
-        s.route.model,
-        instruction,
-        summaryInput(job.sentences),
-      );
-      const summary = parseSummary(output, job.sentences);
+      // Polling and explicit retries clear the lease. A stale summary lease may
+      // mean a paid request completed before this worker could save its answer.
+      if (job.prior_lease)
+        throw new Fault(
+          "MODEL_UNCERTAIN",
+          "上次总结中断，请先核对供应商用量，再决定是否重试",
+        );
+      const metrics: ModelMetrics = {};
+      const start = performance.now();
+      let summary: ReturnType<typeof parseSummary>;
+      let outcome = "MODEL_ERROR";
+      try {
+        const output = await ai.chat(
+          p,
+          s.route.model,
+          instruction,
+          summaryInput(job.sentences),
+          { metrics },
+        );
+        try {
+          summary = parseSummary(output, job.sentences);
+        } catch {
+          throw new Fault(
+            "MODEL_FORMAT",
+            "总结格式不完整，逐字稿已保留，请重试总结",
+          );
+        }
+        outcome = summary.excerptReason ? "EXCERPTS" : "SUMMARY";
+      } catch (error) {
+        if (error instanceof Fault) outcome = error.code;
+        throw error;
+      } finally {
+        // Only normalized counters and local categories, never text or service identifiers.
+        console.info(
+          "Hearth summary model response",
+          JSON.stringify({
+            ...metrics,
+            outcome,
+            elapsedMs: Math.round(performance.now() - start),
+          }),
+        );
+      }
       const source = {
         providerId: p.id,
         label: p.label,

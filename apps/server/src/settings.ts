@@ -140,7 +140,7 @@ export function registerSettings(app: FastifyInstance, db: Db, key: Buffer) {
     const name = z.object({ model }).parse(req.body).model;
     if (!p.models.includes(name)) throw missing();
     try {
-      await chat(p, name, "请仅回复 OK", "测试", 20);
+      await chat(p, name, "请仅回复 OK", "测试", { probe: true });
     } catch {
       throw new Fault(
         "TEST_FAILED",
