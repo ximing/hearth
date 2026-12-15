@@ -4,6 +4,11 @@ import { randomUUID, createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import ipaddr from "ipaddr.js";
 import { z } from "zod";
+import { ModelError, type BoundModel } from "@soiljs/models";
+import { deepseekChat } from "@soiljs/models/deepseek";
+import { kimiChat } from "@soiljs/models/kimi";
+import { openaiChat } from "@soiljs/models/openai";
+import { openaiCompatibleChat } from "@soiljs/models/openai-compatible";
 import { Fault, hash } from "./base.js";
 import type { Speech, Provider } from "./settings.js";
 import { parseSentences } from "./transcript.js";
@@ -29,6 +34,7 @@ async function external(
   auth?: string,
   body?: string,
   signal = AbortSignal.timeout(90_000),
+  onRequest?: () => void,
 ): Promise<unknown> {
   const endpoints = await lookup(url.hostname, { all: true, family: 4 });
   signal.throwIfAborted();
@@ -38,6 +44,7 @@ async function external(
   )
     throw Error("blocked");
   return new Promise((resolve, reject) => {
+    onRequest?.();
     const req = request(
       url,
       {
@@ -69,7 +76,12 @@ async function external(
         });
         res.on("end", () => {
           try {
-            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            const bytes = Buffer.concat(chunks);
+            // Soil decodes model responses. Only the standalone Tingwu
+            // transcript download needs local JSON parsing.
+            resolve(
+              body ? new Response(bytes) : JSON.parse(bytes.toString("utf8")),
+            );
           } catch (e) {
             reject(e);
           }
@@ -87,6 +99,7 @@ export class ProviderStatus extends Error {
 }
 
 export type ModelMetrics = {
+  protocolId?: string;
   status?: number;
   finish?: string;
   inputTokens?: number;
@@ -170,7 +183,41 @@ function modelFault(error: unknown, metrics: ModelMetrics) {
   );
 }
 
-type ChatOptions = { probe?: boolean; metrics?: ModelMetrics };
+// Paths belong to the account. Never infer vendor-specific parameters just
+// from a model name on a third-party gateway, or rewrite the configured URL.
+export function modelPolicy(baseUrl: string, model: string) {
+  const url = publicUrl(baseUrl);
+  const host = url.hostname.replace(/\.$/, "");
+  const base = url.pathname.replace(/\/+$/, "");
+  const deepSeek =
+    url.origin === "https://api.deepseek.com" &&
+    (base === "" || base === "/v1");
+  const flash = deepSeek && model === "deepseek-flash";
+  const adapter = deepSeek
+    ? deepseekChat
+    : host === "api.openai.com"
+      ? openaiChat
+      : host === "api.moonshot.cn" || host === "api.moonshot.ai"
+        ? kimiChat
+        : openaiCompatibleChat;
+  const temperature =
+    !!adapter.meta.fields.temperature && (host !== "api.deepseek.com" || flash);
+  return { adapter, protocol: adapter.meta.protocolId, flash, temperature };
+}
+
+export function modelTemperature(p: Provider, name: string) {
+  if (!modelPolicy(p.baseUrl, name).temperature) return undefined;
+  if (p.modelParameters === undefined) return p.temperature;
+  return Object.hasOwn(p.modelParameters, name)
+    ? p.modelParameters[name].temperature
+    : undefined;
+}
+
+type ChatOptions = {
+  probe?: boolean;
+  metrics?: ModelMetrics;
+  onRequest?: () => void;
+};
 
 export async function chat(
   p: Provider,
@@ -182,61 +229,110 @@ export async function chat(
 ) {
   const url = publicUrl(p.baseUrl);
   const metrics = options.metrics ?? {};
+  const { adapter, flash } = modelPolicy(p.baseUrl, model);
+  const temperature = modelTemperature(p, model);
   const base = url.pathname.replace(/\/+$/, "");
-  // Only the native DeepSeek Chat Completions endpoint supports this exact option set.
-  const flash =
-    url.origin === "https://api.deepseek.com" &&
-    (base === "" || base === "/v1") &&
-    model === "deepseek-flash";
+  const baseUrl = url.origin + base;
   url.pathname = base + "/chat/completions";
-  const body = JSON.stringify({
-    model,
-    temperature: p.temperature,
-    max_tokens: options.probe ? 20 : 4096,
-    ...(url.hostname === "dashscope.aliyuncs.com"
-      ? { enable_thinking: false }
-      : {}),
-    ...(flash ? { thinking: { type: "disabled" } } : {}),
-    ...(flash && !options.probe
-      ? { response_format: { type: "json_object" } }
-      : {}),
-    messages: [
-      { role: "system", content: system },
-      { role: "user", content: prompt },
-    ],
-  });
   const signal = AbortSignal.timeout(
     flash && !options.probe ? 120_000 : 90_000,
   );
-  let result: unknown;
-  // DNS lookup is not abortable. Bound the wait and never send a request after the deadline.
-  const timeout = new Promise<never>((_, reject) => {
-    signal.addEventListener("abort", () => reject(signal.reason), {
-      once: true,
-    });
-  });
+  let failure: Fault | undefined;
+  let sent = false;
+  // The SDK must always use Hearth's pinned HTTPS transport, including probes.
+  // Refuse any unexpected endpoint, request shape, or second physical attempt.
+  const pinnedFetch: typeof fetch = async (input, init) => {
+    if (
+      sent ||
+      String(input) !== url.href ||
+      init?.method !== "POST" ||
+      typeof init.body !== "string" ||
+      new Headers(init.headers).get("authorization") !== "Bearer " + p.apiKey
+    )
+      throw Error("Invalid model dispatch");
+    signal.throwIfAborted();
+    sent = true;
+    try {
+      const data = await transport(
+        url,
+        p.apiKey,
+        init.body,
+        signal,
+        options.onRequest,
+      );
+      signal.throwIfAborted();
+      metrics.status = 200;
+      return data instanceof Response ? data : Response.json(data);
+    } catch (error) {
+      failure = modelFault(signal.aborted ? signal.reason : error, metrics);
+      throw failure;
+    }
+  };
+  let result;
   try {
-    result = await Promise.race([
-      transport(url, p.apiKey, body, signal),
-      timeout,
-    ]);
-    metrics.status = 200;
+    const common = {
+      model,
+      baseUrl,
+      apiKey: p.apiKey,
+      fetch: pinnedFetch,
+      maxOutputTokens: options.probe ? 20 : 4096,
+    };
+    const sampling = temperature !== undefined ? { temperature } : {};
+    let bound: BoundModel;
+    if (adapter === deepseekChat)
+      bound = deepseekChat.bind({
+        ...common,
+        ...sampling,
+        ...(flash ? { thinking: { type: "disabled" as const } } : {}),
+        ...(flash && !options.probe
+          ? { responseFormat: { type: "json_object" as const } }
+          : {}),
+      });
+    else if (adapter === openaiChat) bound = openaiChat.bind(common);
+    else if (adapter === kimiChat) bound = kimiChat.bind(common);
+    else
+      bound = openaiCompatibleChat.bind({
+        ...common,
+        ...sampling,
+        ...(url.hostname === "dashscope.aliyuncs.com"
+          ? { extraBody: { enable_thinking: false } }
+          : {}),
+      });
+    metrics.protocolId = bound.protocolId;
+    result = await bound.generate({
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: prompt },
+      ],
+      signal,
+    });
   } catch (error) {
+    if (failure) throw failure;
+    if (error instanceof ModelError && error.code === "invalid_response")
+      throw new Fault(
+        "MODEL_RESPONSE",
+        "总结服务响应格式不兼容，请检查模型接口",
+      );
+    if (error instanceof ModelError && error.code === "invalid_request")
+      throw new Fault("MODEL_REQUEST", "总结请求无效，请核对模型参数");
     throw modelFault(signal.aborted ? signal.reason : error, metrics);
   }
-  const parsed = response.safeParse(result);
+  // Keep the original finish reason and reasoning counter where Soil's
+  // normalized result would collapse them. Never log or store the raw payload.
+  const parsed = response.safeParse(result.rawResponse);
   if (!parsed.success)
     throw new Fault("MODEL_RESPONSE", "总结服务响应格式不兼容，请检查模型接口");
   const { choices, usage } = parsed.data;
-  metrics.inputTokens = count(usage?.prompt_tokens);
-  metrics.outputTokens = count(usage?.completion_tokens);
+  metrics.inputTokens = count(result.usage.inputTokens);
+  metrics.outputTokens = count(result.usage.outputTokens);
   metrics.reasoningTokens = count(
     usage?.completion_tokens_details?.reasoning_tokens,
   );
   const { finish_reason: reason, message } = choices[0];
-  switch (reason) {
+  switch (
+    reason === "insufficient_system_resource" ? reason : result.finishReason
+  ) {
     case "length":
-    case "max_tokens":
       metrics.finish = "length";
       throw new Fault(
         "MODEL_LENGTH",
@@ -249,10 +345,10 @@ export async function chat(
       metrics.finish = "resource";
       throw new Fault("MODEL_SERVICE", "总结服务资源不足，请稍后重试");
     default:
-      metrics.finish = reason === "stop" ? "stop" : "other";
+      metrics.finish = result.finishReason === "stop" ? "stop" : "other";
   }
-  const text = message?.content;
-  if (typeof text !== "string" || !text.trim())
+  const text = result.text;
+  if (typeof message?.content !== "string" || !text.trim())
     throw new Fault(
       "MODEL_EMPTY",
       "总结服务未返回正文，逐字稿已保留，请重试总结",

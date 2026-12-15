@@ -65,9 +65,12 @@ test("only official Flash uses non-thinking mode and summary JSON output; probes
   });
   const cases = [
     ["https://api.deepseek.com", model, false, true],
+    ["https://api.deepseek.com/v1", model, false, true],
+    ["https://api.deepseek.com:443/v1///", model, false, true],
     [provider.baseUrl, model, false, true],
     [provider.baseUrl, model, true, true],
     ["https://api.deepseek.com/custom", model, false, false],
+    ["https://api.deepseek.com/v10", model, false, false],
     ["https://api.deepseek.com.proxy.invalid/v1", model, false, false],
     ["https://api.deepseek.com:8443/v1", model, false, false],
     [
@@ -96,7 +99,9 @@ test("only official Flash uses non-thinking mode and summary JSON output; probes
     assert.equal(result, probe ? "OK" : summary);
     assert.equal(deadlines.pop(), flash && !probe ? 120000 : 90000);
     assert.equal(body.model, name);
-    assert.equal(body.temperature, 0.25);
+    const ignoresSampling =
+      new URL(baseUrl).hostname === "api.deepseek.com" && !flash;
+    assert.equal(body.temperature, ignoresSampling ? undefined : 0.25);
     assert.equal(body.max_tokens, probe ? 20 : 4096);
     assert.deepEqual(body.thinking, flash ? { type: "disabled" } : undefined);
     assert.deepEqual(
@@ -110,6 +115,98 @@ test("only official Flash uses non-thinking mode and summary JSON output; probes
   }
 });
 
+test("Soil bindings choose the same protocol and valid sampling parameters for probes and summaries", async () => {
+  const cases = [
+    ["https://api.openai.com/v1", "gpt-test", "openai/chat", undefined],
+    ["https://api.moonshot.cn/v1", "kimi-test", "kimi/chat", undefined],
+    ["https://api.moonshot.ai/v1", "kimi-test", "kimi/chat", undefined],
+    [provider.baseUrl, "deepseek-v4-pro", "deepseek/chat", undefined],
+    [provider.baseUrl, model, "deepseek/chat", 0],
+    [
+      "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "qwen-plus",
+      "openai-compatible/v1/chat",
+      0,
+    ],
+    [
+      "https://ark.cn-beijing.volces.com/api/v3",
+      "test",
+      "openai-compatible/v1/chat",
+      0,
+    ],
+    [
+      "https://api.openai.com.example.invalid/proxy",
+      "toString",
+      "openai-compatible/v1/chat",
+      0,
+    ],
+  ] as const;
+  for (const [baseUrl, name, protocol, expected] of cases) {
+    for (const probe of [false, true]) {
+      for (const overrides of [true, false]) {
+        const metrics: ModelMetrics = {};
+        let calls = 0;
+        const p = {
+          ...provider,
+          baseUrl,
+          models: [name],
+          modelParameters: overrides ? { [name]: { temperature: 0 } } : {},
+        };
+        const result = await chat(
+          p,
+          name,
+          instruction,
+          "input",
+          { metrics, probe },
+          async (url, key, raw) => {
+            calls++;
+            assert.equal(key, sentinel);
+            assert.equal(
+              url.href,
+              baseUrl.replace(/\/+$/, "") + "/chat/completions",
+            );
+            const body = JSON.parse(raw!);
+            assert.equal(body.model, name);
+            assert.equal(body.temperature, overrides ? expected : undefined);
+            assert.equal(
+              Object.hasOwn(body, "temperature"),
+              overrides && expected !== undefined,
+            );
+            if (protocol === "deepseek/chat" && name === model) {
+              assert.deepEqual(body.thinking, { type: "disabled" });
+              assert.deepEqual(
+                body.response_format,
+                probe ? undefined : { type: "json_object" },
+              );
+              assert.equal(body.max_tokens, probe ? 20 : 4096);
+            }
+            assert.equal(
+              body.max_completion_tokens ?? body.max_tokens,
+              probe ? 20 : 4096,
+            );
+            assert.equal(body.top_p, undefined);
+            assert.equal(body.stream, undefined);
+            assert.equal(body.tools, undefined);
+            return reply("stop", "OK");
+          },
+        );
+        assert.equal(calls, 1);
+        assert.equal(result, "OK");
+        assert.equal(metrics.protocolId, protocol);
+      }
+    }
+  }
+  let calls = 0;
+  await assert.rejects(
+    chat(provider, model, instruction, "input", {}, async () => {
+      calls++;
+      throw new ProviderStatus(503);
+    }),
+    { code: "MODEL_SERVICE" },
+  );
+  assert.equal(calls, 1);
+});
+
 test("timeouts cover the response body, HTTP and completion errors are classified without exposing raw data", async (t) => {
   const cases = [
     [new ProviderStatus(401), "MODEL_AUTH"],
@@ -118,6 +215,7 @@ test("timeouts cover the response body, HTTP and completion errors are classifie
     [new ProviderStatus(500), "MODEL_SERVICE"],
     [new ProviderStatus(422), "MODEL_REQUEST"],
     [new SyntaxError(sentinel), "MODEL_RESPONSE"],
+    [new Response(sentinel), "MODEL_RESPONSE"],
     [new Error(sentinel), "MODEL_NETWORK"],
     [reply("length", summary), "MODEL_LENGTH"],
     [reply("length", null), "MODEL_LENGTH"],
@@ -257,21 +355,45 @@ test(
         return lines;
       },
       chat: (p, name, system, prompt, options) =>
-        chat(p, name, system, prompt, options, async (_url, _auth, raw) => {
-          calls++;
-          const sent = JSON.parse(JSON.parse(raw!).messages[1].content);
-          assert.equal(sent.length, 360);
-          assert.equal(sent.map((s: any) => s[2]).join("").length, 9000);
-          assert.deepEqual(
-            sent.map((s: any) => s[2]),
-            lines.map((l) => l.text),
-          );
-          return response;
-        }),
+        chat(
+          p,
+          name,
+          system,
+          prompt,
+          options,
+          async (_url, _auth, raw, _signal, dispatched) => {
+            dispatched?.();
+            calls++;
+            const sent = JSON.parse(JSON.parse(raw!).messages[1].content);
+            assert.equal(sent.length, 360);
+            assert.equal(sent.map((s: any) => s[2]).join("").length, 9000);
+            assert.deepEqual(
+              sent.map((s: any) => s[2]),
+              lines.map((l) => l.text),
+            );
+            return response;
+          },
+        ),
     };
-    const work = () => tick(db, key, storage, 25, ai);
+    const traces: { id: string; events: string[] }[] = [];
+    const work = () =>
+      tick(db, key, storage, 25, ai, () => {
+        const trace = { id: randomUUID(), events: [] as string[] };
+        traces.push(trace);
+        return {
+          id: trace.id,
+          start(stage: string) {
+            trace.events.push(stage);
+          },
+          finish(outcome: string, metrics?: ModelMetrics) {
+            trace.events.push(outcome);
+            assert.ok(!JSON.stringify(metrics).includes(sentinel));
+          },
+        };
+      });
     await work(); // An expired polling lease may still query its existing task.
     assert.equal(polls, 1);
+    assert.equal(traces.length, 0);
     assert.equal((await row()).lease, null);
     assert.equal((await row()).status, "summarizing");
     await db.execute(sql`UPDATE conversations SET attempts=2 WHERE id=${id}`); // Historical counters are not leases.
@@ -281,17 +403,31 @@ test(
     assert.match((await row()).error, /截断/);
     assert.equal((await row()).count, 360);
     assert.equal((await row()).summary, null);
+    assert.deepEqual(traces.at(-1)?.events, ["request", "MODEL_LENGTH"]);
     assert.equal(await work(), false);
     await retry();
     response = reply("stop", sentinel);
     await work();
     assert.match((await row()).error, /格式/);
+    assert.deepEqual(traces.at(-1)?.events, [
+      "request",
+      "parse",
+      "MODEL_FORMAT",
+    ]);
     assert.equal((await row()).summary, null);
     await retry();
     response = reply("stop", summary);
     await work();
     const success = await row();
     assert.equal(success.status, "done");
+    assert.deepEqual(traces.at(-1)?.events, [
+      "request",
+      "parse",
+      "validate",
+      "persist",
+      "SUMMARY",
+    ]);
+    assert.ok(logs.join("").includes(traces.at(-1)!.id));
     assert.deepEqual(success.summary, JSON.parse(summary));
     const out = logs.join("\n");
     assert.ok(
@@ -331,6 +467,14 @@ test(
     await firstWorker;
     assert.equal(calls, 4);
     const interrupted = await row();
+    assert.deepEqual(traces.at(-1)?.events, ["MODEL_UNCERTAIN"]);
+    assert.deepEqual(traces.at(-2)?.events, [
+      "request",
+      "parse",
+      "validate",
+      "persist",
+      "LEASE_LOST",
+    ]);
     assert.equal(interrupted.status, "failed");
     assert.match(interrupted.error, /中断/);
     assert.deepEqual(interrupted.summary, success.summary);

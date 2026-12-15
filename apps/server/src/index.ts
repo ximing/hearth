@@ -4,6 +4,7 @@ import { buildApp } from "./app.js";
 import { connect, migrate } from "./db.js";
 import { storage } from "./storage.js";
 import { run } from "./worker.js";
+import { flushTraces } from "./trace.js";
 
 async function start() {
   const parsed = environment.safeParse(process.env);
@@ -35,6 +36,7 @@ async function start() {
       closed = true;
       await app.close();
       await stop();
+      await flushTraces();
       store.close();
       await pool.end();
     };

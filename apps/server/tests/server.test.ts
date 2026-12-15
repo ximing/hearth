@@ -11,6 +11,7 @@ import { environment, hash, secret, seal, unseal } from "../src/base.js";
 import { tick, type AI } from "../src/worker.js";
 import { parseSentences, parseSummary, render } from "../src/transcript.js";
 import { publicUrl } from "../src/vendor.js";
+import { readSettings } from "../src/settings.js";
 
 const env = environment.parse({
   DATABASE_URL: "postgres://test",
@@ -308,6 +309,147 @@ test("login, personal settings, upload, jobs, corrections, deletion and concurre
     apiKey: "model-key",
     models: ["test"],
   };
+  await t.test(
+    "per-model parameters preserve legacy settings, resets and account boundaries",
+    async () => {
+      const path = "settings/providers";
+      const name = "deepseek-flash";
+      const created = await api("POST", path, {
+        ...p,
+        baseUrl: "https://api.deepseek.com/v1",
+        models: [name, "deepseek-v4-pro"],
+        temperature: 0.25,
+      });
+      assert.equal(created.modelParametersVersion, 1);
+      const initial = created.providers[0];
+      assert.deepEqual(initial.modelParameters, {
+        [name]: { temperature: 0.25 },
+      });
+      assert.equal(initial.modelCapabilities[name].protocol, "deepseek/chat");
+      assert.equal(initial.modelCapabilities[name].temperature, true);
+      assert.equal(
+        initial.modelCapabilities["deepseek-v4-pro"].temperature,
+        false,
+      );
+      assert.ok(!JSON.stringify(created).includes(p.apiKey));
+      const endpoint = path + "/" + initial.id;
+      const patch = async (update: object) =>
+        (await api("PATCH", endpoint, update)).providers[0];
+      const values = { [name]: { temperature: 0 } };
+      await api(
+        "PATCH",
+        endpoint,
+        { modelParameters: values },
+        404,
+        otherToken,
+      );
+      for (const invalid of [
+        { [name]: { temperature: 2.1 } },
+        { [name]: { temperature: -1 } },
+        { [name]: { temperature: "0" } },
+        { [name]: { extraBody: {} } },
+        { [name]: { max_tokens: 5 } },
+        { missing: { temperature: 1 } },
+        { "deepseek-v4-pro": { temperature: 1 } },
+      ]) {
+        await api("PATCH", endpoint, { modelParameters: invalid }, 400);
+      }
+      await api("PATCH", endpoint, { baseUrl: "https://example.test" }, 400);
+      assert.equal((await api("GET", "settings")).version, created.version);
+      const updated = await patch({ modelParameters: values });
+      assert.deepEqual(updated.modelParameters, values);
+      const renamed = await patch({
+        label: "another",
+        models: [name],
+        temperature: 0.25,
+      });
+      assert.deepEqual(renamed.modelParameters, values);
+      assert.equal(renamed.apiKeySet, true);
+      assert.equal(renamed.apiKey, undefined);
+      await patch({ modelParameters: {} });
+      assert.deepEqual(
+        (await patch({ label: "legacy", temperature: 0.25 })).modelParameters,
+        {},
+      );
+      await patch({ modelParameters: values });
+      assert.deepEqual((await patch({ models: ["new"] })).modelParameters, {});
+      await api("DELETE", endpoint, {});
+      const fresh = (
+        await api("POST", path, { ...p, models: ["toString", "test"] })
+      ).providers[0];
+      assert.equal(fresh.temperature, undefined);
+      assert.deepEqual(fresh.modelParameters, {});
+      assert.equal(fresh.modelCapabilities.toString.temperature, true);
+      const first = await api("PATCH", path + "/" + fresh.id, {
+        modelParameters: { toString: { temperature: 2 } },
+      });
+      assert.deepEqual(first.providers[0].modelParameters, {
+        toString: { temperature: 2 },
+      });
+      await api("DELETE", path + "/" + fresh.id, {});
+    },
+  );
+  await t.test(
+    "alternating old and new clients preserve sibling overrides, routing and encrypted keys",
+    async () => {
+      const legacy = {
+        ...p,
+        id: randomUUID(),
+        models: ["a", "b"],
+        temperature: 0.45,
+      };
+      const sibling = {
+        ...p,
+        id: randomUUID(),
+        apiKey: "synthetic-sibling",
+        temperature: 0,
+      };
+      const route = { providerId: legacy.id, model: "b" };
+      const stored = seal(key, owner, {
+        providers: [legacy, sibling],
+        speech,
+        route,
+      });
+      const version = randomUUID();
+      await db.execute(sql`INSERT INTO settings(owner,version,encrypted) VALUES(${owner},${version},${stored})
+      ON CONFLICT(owner) DO UPDATE SET version=excluded.version,encrypted=excluded.encrypted`);
+      const endpoint = "settings/providers/" + legacy.id;
+      const initial = await api("GET", "settings");
+      assert.equal(initial.version, version);
+      assert.deepEqual(initial.providers[0].modelParameters, {
+        a: { temperature: 0.45 },
+        b: { temperature: 0.45 },
+      });
+      assert.ok(!JSON.stringify(initial).includes(sibling.apiKey));
+      await api("PATCH", endpoint, { label: "newer", models: ["a", "b", "c"] });
+      const first = await api("PATCH", endpoint, {
+        modelParameters: { a: { temperature: 0 }, b: { temperature: 1 } },
+      });
+      const old = {
+        label: "older",
+        baseUrl: p.baseUrl,
+        models: ["c", "b", "a"],
+        temperature: 0.25,
+      };
+      const renamed = await api("PATCH", endpoint, old);
+      assert.deepEqual(
+        renamed.providers[0].modelParameters,
+        first.providers[0].modelParameters,
+      );
+      const reset = { a: { temperature: 0 } };
+      await api("PATCH", endpoint, { modelParameters: reset });
+      await api("PATCH", endpoint, old);
+      const after = await readSettings(db, key, owner);
+      assert.deepEqual(after.providers[0].modelParameters, reset);
+      assert.deepEqual(after.providers[0].models, old.models);
+      assert.equal(after.providers[0].apiKey, legacy.apiKey);
+      assert.deepEqual(after.providers[1], sibling);
+      assert.deepEqual(after.speech, speech);
+      assert.deepEqual(after.route, route);
+      await api("DELETE", endpoint, {});
+      await api("DELETE", "settings/providers/" + sibling.id, {});
+    },
+  );
   await api("PUT", "settings/speech", speech);
   const vendor = (await api("POST", "settings/providers", p)).providers[0];
   assert.equal(vendor.apiKey, undefined);

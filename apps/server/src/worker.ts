@@ -7,6 +7,7 @@ import { type Conversation, due, target } from "./state.js";
 import { readSettings } from "./settings.js";
 import { instruction, summaryInput, parseSummary } from "./transcript.js";
 import { submit, poll, chat, type ModelMetrics } from "./vendor.js";
+import { createSummaryTrace } from "./trace.js";
 
 export type AI = {
   submit: typeof submit;
@@ -20,6 +21,7 @@ export async function tick(
   storage: Storage,
   hours: number,
   ai: AI = services,
+  traceForSummary = createSummaryTrace,
 ) {
   const lease = randomUUID();
   // The lease guards every update against cancellation, stale completions and parallel workers.
@@ -51,9 +53,13 @@ export async function tick(
     return true;
   }
   const speech = job.status === "transcribing";
+  const trace = job.status === "summarizing" ? traceForSummary() : undefined;
+  const metrics: ModelMetrics = {};
+  let outcome = "MODEL_ERROR";
   try {
     const s = await readSettings(db, key, job.owner);
     if (target(s, job.config, !speech) !== job.status) {
+      outcome = "SETTINGS_CHANGED";
       await save(
         sql`status=${speech ? "needs_speech" : "needs_model"},due=NULL,error='个人设置已变化，请重新确认'`,
       );
@@ -107,20 +113,21 @@ export async function tick(
           "MODEL_UNCERTAIN",
           "上次总结中断，请先核对供应商用量，再决定是否重试",
         );
-      const metrics: ModelMetrics = {};
       const start = performance.now();
       let summary: ReturnType<typeof parseSummary>;
-      let outcome = "MODEL_ERROR";
       try {
         const output = await ai.chat(
           p,
           s.route.model,
           instruction,
           summaryInput(job.sentences),
-          { metrics },
+          { metrics, onRequest: () => trace?.start("request") },
         );
+        trace?.start("parse");
         try {
-          summary = parseSummary(output, job.sentences);
+          summary = parseSummary(output, job.sentences, () =>
+            trace?.start("validate"),
+          );
         } catch {
           throw new Fault(
             "MODEL_FORMAT",
@@ -137,6 +144,7 @@ export async function tick(
           "Hearth summary model response",
           JSON.stringify({
             ...metrics,
+            traceId: trace?.id,
             outcome,
             elapsedMs: Math.round(performance.now() - start),
           }),
@@ -148,12 +156,14 @@ export async function tick(
         model: s.route.model,
         settingsVersion: s.version,
       };
-      await db.transaction(async (tx) => {
+      trace?.start("persist");
+      outcome = "PERSIST_ERROR";
+      const saved = await db.transaction(async (tx) => {
         const row = await first<Conversation>(
           tx,
           sql`SELECT * FROM conversations WHERE ${current} FOR UPDATE`,
         );
-        if (!row) return;
+        if (!row) return false;
         if (row.summary)
           await tx.execute(sql`INSERT INTO summary_history(conversation_id,source,summary)
          SELECT id,summary_source,summary FROM conversations WHERE ${current}`);
@@ -162,9 +172,16 @@ export async function tick(
         await tx.execute(sql`UPDATE conversations SET status='done',error=NULL,due=NULL,lease=NULL,attempts=0,
          summary=${JSON.stringify(summary)}::jsonb,summary_source=${JSON.stringify(source)}::jsonb,
          stale=${changed},updated_at=now() WHERE ${current}`);
+        return true;
       });
+      outcome = !saved
+        ? "LEASE_LOST"
+        : summary.excerptReason
+          ? "EXCERPTS"
+          : "SUMMARY";
     }
   } catch (e) {
+    if (e instanceof Fault && outcome !== "PERSIST_ERROR") outcome = e.code;
     if (speech && job.task && !(e instanceof Fault) && job.attempts < 5) {
       await save(
         sql`attempts=attempts+1,due=now()+${15 * 2 ** job.attempts}*interval '1 second'`,
@@ -184,6 +201,8 @@ export async function tick(
         sql`status='failed',due=NULL,error=${msg},task=${clear ? null : job.task}`,
       );
     }
+  } finally {
+    trace?.finish(outcome, metrics);
   }
   return true;
 }

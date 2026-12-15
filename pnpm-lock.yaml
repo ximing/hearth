@@ -113,6 +113,12 @@ importers:
       '@aws-sdk/s3-request-presigner':
         specifier: ^3.782.0
         version: 3.1189.0
+      '@soiljs/cloud':
+        specifier: 0.5.0
+        version: 0.5.0
+      '@soiljs/models':
+        specifier: 0.5.0
+        version: 0.5.0
       dotenv:
         specifier: ^16.4.7
         version: 16.6.1
@@ -1881,6 +1887,18 @@ packages:
   '@smithy/types@4.21.0':
     resolution: {integrity: sha512-4zXqqxCPZFUQ5ByaqaCrMCiaKo2aJ7df05sVEy+hdWMtDzNXIkPoy8S0ZpgYZSrBAii/3YtLAAkfq92lNeEd0g==}
     engines: {node: '>=18.0.0'}
+
+  '@soiljs/cloud@0.5.0':
+    resolution: {integrity: sha512-WBaiEGWlW8P2QW8jZzNMAZKgkutQeJP1125AKlYwB5un25rfKwfnvLYHLc/fXW5gaSh7eP22TsnNOxYCZKslHA==}
+    engines: {node: '>=22.19'}
+
+  '@soiljs/models@0.5.0':
+    resolution: {integrity: sha512-slS77giAYkvfYVlVg7kNkwiPwmbK0C/vuMEfoQbKNFOc4SBvQWOBR1lArmyQ9aX898kLt4nyg8JrLWgikjMp5g==}
+    engines: {node: '>=22.19'}
+
+  '@soiljs/spi@0.5.0':
+    resolution: {integrity: sha512-H7t5YKlgFRFpMUY2WmUmGK06X/Yf5I1BL8sqgbBpSv9BRg+sAbYOumjQ/hNjlH/+MOSCdIGfsJQXehcbTn1Ytw==}
+    engines: {node: '>=22.19'}
 
   '@types/babel__core@7.20.5':
     resolution: {integrity: sha512-qoQprZvz5wQFJwMDqeseRXWv3rqMvhgpbXFfVyWhbx9X47POIA6i/+dXefEmZKoAgOaTdaIgNSMqMIU61yRyzA==}
@@ -6516,6 +6534,14 @@ snapshots:
   '@smithy/types@4.21.0':
     dependencies:
       tslib: 2.9.1
+
+  '@soiljs/cloud@0.5.0':
+    dependencies:
+      '@soiljs/spi': 0.5.0
+
+  '@soiljs/models@0.5.0': {}
+
+  '@soiljs/spi@0.5.0': {}
 
   '@types/babel__core@7.20.5':
     dependencies:

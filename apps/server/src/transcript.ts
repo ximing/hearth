@@ -119,7 +119,11 @@ export function summaryInput(lines: Sentence[]) {
     }),
   );
 }
-export function parseSummary(text: string, lines: Sentence[]): Summary {
+export function parseSummary(
+  text: string,
+  lines: Sentence[],
+  onValidate?: () => void,
+): Summary {
   const raw = JSON.parse(
     text
       .trim()
@@ -128,6 +132,7 @@ export function parseSummary(text: string, lines: Sentence[]): Summary {
   );
   // Invalid JSON or missing sections are still processing errors. A model can
   // legitimately have nothing to extract from a greeting or a mic check.
+  onValidate?.();
   const checked = supported(summary.parse(raw), lines);
   if (Object.values(checked).some((items) => items.length)) return checked;
   const hadCandidates = Object.keys(checked).some((key) => raw[key].length > 0);

@@ -1,6 +1,6 @@
 # Hearth 服务端
 
-运行环境为 Node.js 22+ 与 PostgreSQL。API 和后台处理器运行在同一进程。在项目根目录执行以下命令。
+运行环境为 Node.js 22.19+ 与 PostgreSQL。API 和后台处理器运行在同一进程。在项目根目录执行以下命令。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -20,6 +20,15 @@ pnpm --filter @hearth/server start
 ### 个人设置
 
 用户登录后可在 App 管理个人密钥。服务端没有共享语音或模型账号。也可针对指定的已登录 Hearth 账号执行 `pnpm --filter @hearth/server configure <账号UUID>`。请核对目标环境以及 accounts 表中 issuer 与 subject 对应的账号，不能使用家庭成员档案 ID。输入文件固定为当前操作系统用户的 `~/.config/hearth/aliyun.env`，权限 0600。听悟需要 TINGWU_APP_KEY、ALIBABA_CLOUD_ACCESS_KEY_ID、ALIBABA_CLOUD_ACCESS_KEY_SECRET 三项，百炼使用 DASHSCOPE_API_KEY。只导入已齐备的服务。重复执行会更新该账号对应服务的密钥，已有模型路由保留。
+
+### 可选的总结 Trace
+
+总结调用使用 `@soiljs/models`，采集由 `@soiljs/cloud` 独立完成。默认关闭。开启前请向使用者说明采集范围。每次总结尝试生成随机 Trace ID，记录实际执行的请求、解析、引用校验和存库阶段。平台可以看到执行时间、耗时、结果类别、协议别名、HTTP 状态和有限的用量计数。不会上报身份、对话 ID、URL、供应商标签、用户填写的模型名、参数、提示词、录音、对话文本、结果内容、凭据或原始错误。个人模型连通性测试不触发采集。
+
+1. 使用预期的 Foundation 账号登录控制台，为测试和正式环境分别创建专用采集密钥，仅授权 `traces:write`。密钥归签发账号，明文仅创建时可见。不要复用其他应用的密钥，也不要授予读取权限或配置 Runtime 令牌。
+2. 将密钥通过部署环境的秘密管理机制注入服务端 `AF_CLOUD_INGEST_TOKEN`，设置 `AF_CLOUD_ENABLED=true` 后重启。只允许 `https://af.aimo.plus`，省略 `AF_CLOUD_ENDPOINT` 时使用此地址，禁止重定向。配置无效会跳过采集。密钥不得进入客户端、镜像、版本库和日志。
+3. 在隔离环境用合成统计数据验收。在控制台按随机 ID 检查 `hearth` 的 Trace，确认各阶段与执行状态正确、输入输出引用为空。固定使用 `metadata_only`，不会声明正文采集完整，因此应依据执行状态判断总结成败，采集状态可保持 `open`。正常总结为 `SUMMARY`，原话摘录回退为 `EXCERPTS`。设备端或用户主动重试生成新的 ID，过期租约等未实际发起请求的情况不记模型用量。
+4. 关闭时移除开关与密钥，重启服务后在控制台撤销旧密钥。采集使用有界内存队列，失败时仅重试同一份 Trace，队列满或关机等待超时可能丢失记录。不会因采集故障再次请求模型或阻止业务写入。
 
 ### 测试边界
 
