@@ -174,15 +174,26 @@ export function Top({
   onBack,
   title,
   right,
+  compactTitle,
 }: {
   onBack: () => void;
   title: string;
   right?: React.ReactNode;
+  compactTitle?: boolean;
 }) {
   return (
     <View style={[s.between, { paddingHorizontal: 20, paddingVertical: 11 }]}>
       <IconButton label="返回" icon={ChevronLeft} onPress={onBack} />
-      <Text style={[s.body, s.bold]}>{title}</Text>
+      <Text
+        numberOfLines={compactTitle ? 1 : undefined}
+        style={[
+          s.body,
+          s.bold,
+          compactTitle && { flexShrink: 1, fontSize: 17 },
+        ]}
+      >
+        {title}
+      </Text>
       {right ?? <View style={{ width: 42 }} />}
     </View>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -11,9 +11,13 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { canCollapseDetails, transcriptRows } from "./transcript";
+import { TranscriptLine } from "./TranscriptLine";
 import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import {
   AudioLines,
+  ChevronDown,
+  ChevronUp,
   CloudCheck,
   CloudUpload,
   Ear,
@@ -108,6 +112,11 @@ export default function Review({
   const [doing, setDoing] = useState(false);
   const [tab, setTab] = useState<(typeof tabs)[number]>("回顾");
   const [filter, setFilter] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const reading = tab === "逐字稿";
+  const collapsible =
+    reading && !!record && canCollapseDetails(record, fallbackPrivate);
+  const showDetails = !collapsible || expanded || moving;
   const [editor, setEditor] = useState<Editor | null>(null);
   const prompt = useScreenDialog(editor?.line.id, !!editor);
   const [playError, setPlayError] = useState("");
@@ -119,7 +128,22 @@ export default function Review({
   const width = useRef(1);
   const path = "/api/conversations/" + id;
   const lines = record?.sentences ?? [];
-  const speakers = Array.from(new Set(lines.map((l) => l.speaker)));
+  const speakers = useMemo(
+    () => Array.from(new Set(lines.map((l) => l.speaker))),
+    [lines],
+  );
+  const transcript = useMemo(
+    () => transcriptRows(lines, members, readOnly),
+    [lines, members, readOnly],
+  );
+  const currentFilter = transcript.labels.has(filter) ? filter : "";
+  const visible = useMemo(
+    () =>
+      currentFilter
+        ? transcript.rows.filter((row) => row.key === currentFilter)
+        : transcript.rows,
+    [currentFilter, transcript],
+  );
   const member = (line: Sentence) =>
     readOnly ? undefined : members.find((m) => m.id === line.memberId);
   const person = (line: Sentence) =>
@@ -406,7 +430,16 @@ export default function Review({
       ? statusText(record, labels[record.status])
       : "正在加载";
   const header = (
-    <View style={{ gap: 18, paddingBottom: 12 }}>
+    <View
+      style={[
+        { gap: 18, paddingBottom: 12 },
+        reading && {
+          paddingHorizontal: 13,
+          gap: 12,
+          paddingBottom: 6,
+        },
+      ]}
+    >
       {!!error && (
         <View style={s.card}>
           <Text style={s.note}>{error}</Text>
@@ -416,105 +449,158 @@ export default function Review({
       {!record && !error && <ActivityIndicator color={c.warm} />}
       {record && (
         <>
-          <View style={s.between}>
-            <Text
-              style={[
-                s.note,
-                s.grow,
-                { color: record.spaceId ? c.green : c.soft },
+          {collapsible && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showDetails }}
+              accessibilityHint={
+                readOnly
+                  ? "查看对话时间与详情"
+                  : "查看对话时间、移动空间或重做总结"
+              }
+              onPress={() => {
+                setExpanded(!showDetails);
+                setMoving(false);
+              }}
+              style={({ pressed }) => [
+                s.row,
+                { minHeight: 44, opacity: pressed ? 0.6 : 1 },
               ]}
             >
-              {ownership(record, !!local)}
-            </Text>
-            {canMove(record) && (
-              <QuietLink
-                label={moving ? "收起" : "移动空间"}
-                onPress={() => {
-                  if (!moving) void spaces.refresh();
-                  setMoving(!moving);
-                }}
-              />
-            )}
-          </View>
-          {fallbackPrivate && !record.spaceId && (
-            <Text style={[s.note, { color: c.warm }]}>
-              原空间已失效，录音已保存到个人空间，仅你可见。
-            </Text>
-          )}
-          {canMove(record) && moving && (
-            <View style={s.card}>
-              <Text style={s.heading}>选择新的空间</Text>
-              {!record.spaceId && !spaces.items.length && (
-                <QuietLink
-                  label="创建或加入共同空间"
-                  onPress={() => settings("space")}
-                />
+              <Text
+                style={[
+                  s.note,
+                  s.grow,
+                  { color: record.spaceId ? c.green : c.soft },
+                ]}
+              >
+                {showDetails ? when(record.startedAt) : ownership(record)}
+              </Text>
+              <Text style={[s.note, s.bold, { color: c.warm }]}>
+                {showDetails ? "收起详情" : "详情"}
+              </Text>
+              {showDetails ? (
+                <ChevronUp size={16} color={c.warm} />
+              ) : (
+                <ChevronDown size={16} color={c.warm} />
               )}
-              <SpaceChooser
-                spaces={spaces}
-                omit={record.spaceId ?? null}
-                onSelect={moveTo}
-                disabled={doing}
-              />
-            </View>
+            </Pressable>
           )}
-          <View style={[s.row, { alignItems: "flex-start" }]}>
-            {local ? (
-              <CloudUpload size={20} color={c.green} />
-            ) : (
-              <CloudCheck size={20} color={c.green} />
-            )}
-            <View style={s.grow}>
-              <Text style={[s.body, s.bold, { color: c.green }]}>{status}</Text>
-              {!!record.error && <Text style={s.note}>{record.error}</Text>}
-              {local?.state === "recovered" && (
-                <Text style={s.note}>
-                  {local.cloudMissing
-                    ? "云端找不到原会话，可能已在其他设备删除。不会自动上传，确认后仅存入个人空间。"
-                    : "旧版录音仅保存在本机，无法回听时会保留原件。"}
+          {showDetails && (
+            <>
+              {reading && (
+                <View style={{ gap: 5 }}>
+                  <Text style={s.heading}>{record.title}</Text>
+                  {!collapsible && (
+                    <Text style={s.note}>{when(record.startedAt)}</Text>
+                  )}
+                </View>
+              )}
+              <View style={s.between}>
+                <Text
+                  style={[
+                    s.note,
+                    s.grow,
+                    { color: record.spaceId ? c.green : c.soft },
+                  ]}
+                >
+                  {ownership(record, !!local)}
+                </Text>
+                {canMove(record) && (
+                  <QuietLink
+                    label={moving ? "收起" : "移动空间"}
+                    onPress={() => {
+                      if (!moving) void spaces.refresh();
+                      setMoving(!moving);
+                    }}
+                  />
+                )}
+              </View>
+              {fallbackPrivate && !record.spaceId && (
+                <Text style={[s.note, { color: c.warm }]}>
+                  原空间已失效，录音已保存到个人空间，仅你可见。
                 </Text>
               )}
-              {transfer?.stage === "error" && (
-                <Text style={{ color: c.warm }}>{transfer.message}</Text>
+              {canMove(record) && moving && (
+                <View style={s.card}>
+                  <Text style={s.heading}>选择新的空间</Text>
+                  {!record.spaceId && !spaces.items.length && (
+                    <QuietLink
+                      label="创建或加入共同空间"
+                      onPress={() => settings("space")}
+                    />
+                  )}
+                  <SpaceChooser
+                    spaces={spaces}
+                    omit={record.spaceId ?? null}
+                    onSelect={moveTo}
+                    disabled={doing}
+                  />
+                </View>
               )}
-              {!!updating && !local && (
-                <Text style={s.note}>
-                  {record.status === "uploading"
-                    ? "请在原设备继续上传。"
-                    : "可先离开，处理完成后在回顾中查看。"}
-                </Text>
-              )}
-              {record.stale && (
-                <Text style={s.note}>原话或归属已修改，当前总结可能过时。</Text>
-              )}
-            </View>
-            {local ? (
-              <QuietLink
-                label={
-                  busy
-                    ? "上传中…"
-                    : local.state === "recovered"
-                      ? "确认上传"
-                      : "补传"
-                }
-                onPress={uploadLocal}
-              />
-            ) : (
-              !readOnly &&
-              !updating && (
-                <QuietLink
-                  label={
-                    record.summary
-                      ? "重做总结"
-                      : record.status === "failed"
-                        ? "重试"
-                        : "继续处理"
-                  }
-                  onPress={retry}
-                />
-              )
-            )}
-          </View>
+              <View style={[s.row, { alignItems: "flex-start" }]}>
+                {local ? (
+                  <CloudUpload size={20} color={c.green} />
+                ) : (
+                  <CloudCheck size={20} color={c.green} />
+                )}
+                <View style={s.grow}>
+                  <Text style={[s.body, s.bold, { color: c.green }]}>
+                    {status}
+                  </Text>
+                  {!!record.error && <Text style={s.note}>{record.error}</Text>}
+                  {local?.state === "recovered" && (
+                    <Text style={s.note}>
+                      {local.cloudMissing
+                        ? "云端找不到原会话，可能已在其他设备删除。不会自动上传，确认后仅存入个人空间。"
+                        : "旧版录音仅保存在本机，无法回听时会保留原件。"}
+                    </Text>
+                  )}
+                  {transfer?.stage === "error" && (
+                    <Text style={{ color: c.warm }}>{transfer.message}</Text>
+                  )}
+                  {!!updating && !local && (
+                    <Text style={s.note}>
+                      {record.status === "uploading"
+                        ? "请在原设备继续上传。"
+                        : "可先离开，处理完成后在回顾中查看。"}
+                    </Text>
+                  )}
+                  {record.stale && (
+                    <Text style={s.note}>
+                      原话或归属已修改，当前总结可能过时。
+                    </Text>
+                  )}
+                </View>
+                {local ? (
+                  <QuietLink
+                    label={
+                      busy
+                        ? "上传中…"
+                        : local.state === "recovered"
+                          ? "确认上传"
+                          : "补传"
+                    }
+                    onPress={uploadLocal}
+                  />
+                ) : (
+                  !readOnly &&
+                  !updating && (
+                    <QuietLink
+                      label={
+                        record.summary
+                          ? "重做总结"
+                          : record.status === "failed"
+                            ? "重试"
+                            : "继续处理"
+                      }
+                      onPress={retry}
+                    />
+                  )
+                )}
+              </View>
+            </>
+          )}
           {!!lines.length && (
             <View
               style={[
@@ -696,19 +782,15 @@ export default function Review({
               contentContainerStyle={{ gap: 8 }}
             >
               <Tag
-                active={!filter}
+                active={!currentFilter}
                 label="全部"
                 onPress={() => setFilter("")}
               />
-              {[
-                ...new Map(
-                  lines.map((l) => [l.memberId || l.speaker, person(l)]),
-                ).entries(),
-              ].map(([key, label]) => (
+              {[...transcript.labels].map(([key, { name: label }]) => (
                 <Tag
                   key={key}
                   label={label}
-                  active={key === filter}
+                  active={key === currentFilter}
                   onPress={() => setFilter(key)}
                 />
               ))}
@@ -761,21 +843,32 @@ export default function Review({
     <View style={s.grow}>
       <Top
         onBack={back}
-        title="这次围炉"
+        title={reading && record?.title ? record.title : "这次围炉"}
+        compactTitle={reading}
         right={
           record && !readOnly && !busy ? (
             <IconButton icon={Trash2} label="删除对话" onPress={discard} />
           ) : undefined
         }
       />
-      <View style={{ paddingHorizontal: 22, paddingBottom: 17, gap: 9 }}>
-        <Text
-          numberOfLines={2}
-          style={[s.heading, { fontSize: 22, lineHeight: 31 }]}
-        >
-          {record?.title}
-        </Text>
-        {!!record && <Text style={s.note}>{when(record.startedAt)}</Text>}
+      <View
+        style={{
+          paddingHorizontal: 22,
+          paddingBottom: reading ? 4 : 17,
+          gap: 9,
+        }}
+      >
+        {!reading && (
+          <>
+            <Text
+              numberOfLines={2}
+              style={[s.heading, { fontSize: 22, lineHeight: 31 }]}
+            >
+              {record?.title}
+            </Text>
+            {!!record && <Text style={s.note}>{when(record.startedAt)}</Text>}
+          </>
+        )}
         <View
           style={[
             s.row,
@@ -854,45 +947,22 @@ export default function Review({
         )}
       </View>
       <FlatList
-        data={
-          tab === "逐字稿"
-            ? lines.filter(
-                (l) => !filter || (l.memberId || l.speaker) === filter,
-              )
-            : []
-        }
-        contentContainerStyle={s.page}
-        keyExtractor={(l) => l.id}
+        data={reading ? visible : []}
+        contentContainerStyle={[
+          s.page,
+          reading && { paddingHorizontal: 10, gap: 0 },
+        ]}
+        keyExtractor={({ line }) => line.id}
         ListHeaderComponent={header}
-        renderItem={({ item: l }) => (
-          <View
-            style={[
-              s.card,
-              activeId === l.id && {
-                borderColor: c.warm,
-                backgroundColor: c.light,
-              },
-            ]}
-          >
-            <View style={s.row}>
-              <Avatar member={member(l)} label={l.speaker} size={29} />
-              <Text style={[s.body, s.bold, s.grow]}>{person(l)}</Text>
-              <QuietLink
-                label={clock(l.startMs / 1000)}
-                onPress={() => playLine(l)}
-              />
-              {!readOnly && (
-                <IconButton
-                  label="纠正这句"
-                  icon={Pencil}
-                  onPress={() => edit(l, "line")}
-                />
-              )}
-            </View>
-            <Pressable onPress={() => playLine(l)}>
-              <Text style={s.body}>{l.text}</Text>
-            </Pressable>
-          </View>
+        renderItem={({ item: { line, time, key } }) => (
+          <TranscriptLine
+            line={line}
+            time={time}
+            speaker={transcript.labels.get(key)!}
+            active={activeId === line.id}
+            listen={playLine}
+            correct={readOnly ? undefined : edit}
+          />
         )}
       />
       <Modal
