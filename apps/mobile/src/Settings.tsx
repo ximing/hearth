@@ -20,7 +20,7 @@ import {
   ShieldCheck,
   UsersRound,
   HeartHandshake,
-  SlidersHorizontal,
+  KeyRound,
   type LucideIcon,
 } from "lucide-react-native";
 import { api, message } from "./api";
@@ -28,17 +28,15 @@ import { SpacePanel, type Spaces } from "./Space";
 import { EditableAvatar } from "./EditableAvatar";
 import { useScreenDialog } from "./Dialog";
 import { s, c, Avatar, Tag, Button, Top, QuietLink } from "./ui";
-import type { Member, User, Services } from "./model";
+import type { Member, User } from "./model";
+import { ModelOptionsPanel, type ModelEdit } from "./ModelOptionsPanel";
+import {
+  providerBody,
+  temperatureChange,
+  type Config,
+  type Provider,
+} from "./modelOptions";
 
-type Provider = {
-  id: string;
-  label: string;
-  baseUrl: string;
-  models: string[];
-  temperature: number;
-  apiKeySet: boolean;
-};
-type Config = Omit<Services, "providers"> & { providers: Provider[] };
 type Panel =
   | "mine"
   | "space"
@@ -71,7 +69,7 @@ const presets = [
     "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "qwen-plus-2025-12-01",
   ],
-  ["DeepSeek", "https://api.deepseek.com/v1", ""],
+  ["DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash"],
   ["火山方舟", "https://ark.cn-beijing.volces.com/api/v3", ""],
   ["自定义", "", ""],
 ];
@@ -163,14 +161,12 @@ function Field({
   set,
   hint,
   secret = false,
-  decimal = false,
 }: {
   label: string;
   value: string;
   set: (v: string) => void;
   hint?: string;
   secret?: boolean;
-  decimal?: boolean;
 }) {
   return (
     <View>
@@ -185,7 +181,6 @@ function Field({
         importantForAutofill="no"
         autoCapitalize="none"
         autoCorrect={false}
-        keyboardType={decimal ? "decimal-pad" : "default"}
         value={value}
         onChangeText={set}
       />
@@ -228,14 +223,26 @@ export default function Settings({
   const [label, setLabel] = useState(""),
     [base, setBase] = useState(""),
     [models, setModels] = useState("");
-  const [temp, setTemp] = useState("0.25"),
-    [secret, setSecret] = useState(""),
+  const [edit, setEdit] = useState<ModelEdit>();
+  const editing = cfg?.providers.find((p) => p.id === edit?.providerId);
+  const unsaved =
+    edit &&
+    editing &&
+    temperatureChange(editing, edit.model, edit.text).changed;
+  function leaveOptions(next: () => void) {
+    if (lock.current) return;
+    if (unsaved)
+      confirm("放弃参数修改？", "刚才调整的参数还未保存。", "放弃修改", next);
+    else next();
+  }
+  const [secret, setSecret] = useState(""),
     [ak, setAk] = useState(""),
     [appKey, setAppKey] = useState("");
   const route = cfg?.route;
   const selected = cfg?.providers.find((p) => p.id === route?.providerId);
   const go = (next: Panel) => {
     setPage(next);
+    setEdit(undefined);
     if (next !== "member") setPhoto(undefined);
     setSecret("");
     setAk("");
@@ -245,6 +252,10 @@ export default function Settings({
   const back = () => {
     if (!lock.current) {
       if (page === "space" && spaceBack.current?.()) return;
+      if (edit) {
+        leaveOptions(() => setEdit(undefined));
+        return;
+      }
       if (page === "mine" || page === initialSection) onClose();
       else go(parent[page]);
     }
@@ -264,7 +275,8 @@ export default function Settings({
     try {
       await action();
     } catch (e) {
-      setErr(message(e));
+      if (page === "ai") prompt("未能完成操作", message(e));
+      else setErr(message(e));
     } finally {
       lock.current = false;
       setBusy(false);
@@ -341,51 +353,24 @@ export default function Settings({
     setProvider(p);
     if (!p) {
       preset(0);
-      setTemp("0.25");
       return;
     }
     setLabel(p.label);
     setBase(p.baseUrl);
     setModels(p.models.join(", "));
-    setTemp(String(p.temperature ?? 0.25));
   }
-  const list = [
-    ...new Set(
-      models
-        .trim()
-        .split(/[，,\s]+/)
-        .filter(Boolean),
-    ),
-  ];
   const path = provider ? "providers/" + provider.id : "providers";
-  const needsKey = !provider || provider.baseUrl !== base.trim();
-  const canSave = !!(
-    label.trim() &&
-    list.length &&
-    base.startsWith("https://") &&
-    (!needsKey || secret.trim()) &&
-    temp.trim() &&
-    Number(temp) >= 0 &&
-    Number(temp) <= 2
-  );
+  const needsKey = !provider?.apiKeySet || provider.baseUrl !== base.trim();
+  const body = providerBody(provider, label, base, models, secret);
   const saveProvider = () =>
-    change(
-      path,
-      provider ? "PATCH" : "POST",
-      {
-        label: label.trim(),
-        baseUrl: base.trim(),
-        models: list,
-        temperature: Number(temp),
-        ...(secret.trim() ? { apiKey: secret.trim() } : {}),
-      },
-      "ai",
-    );
+    body && change(path, provider ? "PATCH" : "POST", body, "ai");
   const speech = cfg?.speechConfigured;
   const testSummary = (id: string, model: string) =>
     prompt(
       "测试模型",
-      "发送一条简短测试消息，可能产生少量费用。不会发送家庭对话。",
+      "向 " +
+        model +
+        " 发送一条简短测试消息，可能产生少量费用。不会发送家庭对话。",
       [
         { text: "取消" },
         {
@@ -723,16 +708,25 @@ export default function Settings({
             {page === "ai" && (
               <>
                 <View style={s.card}>
+                  <Text style={s.label}>当前总结模型</Text>
                   <Row
                     icon={Feather}
                     active={!!selected}
-                    label={selected?.label || "选择总结模型"}
-                    detail={route?.model || "添加供应商后，选择用于回顾的模型"}
+                    label={route?.model || "选择总结模型"}
+                    detail={
+                      selected
+                        ? selected.label + "  ·  切换模型"
+                        : cfg.providers.length
+                          ? "从下方已保存的供应商中选择"
+                          : "添加供应商后，选择用于回顾的模型"
+                    }
                     onPress={() =>
-                      cfg.providers.length ? go("route") : editProvider()
+                      leaveOptions(() =>
+                        cfg.providers.length ? go("route") : editProvider(),
+                      )
                     }
                   />
-                  {selected && route && (
+                  {selected && route && !edit && (
                     <Button
                       quiet
                       label="测试当前模型"
@@ -742,23 +736,53 @@ export default function Settings({
                   )}
                 </View>
                 <Text style={s.heading}>我的供应商</Text>
-                {!!cfg.providers.length && (
-                  <View style={s.card}>
-                    {cfg.providers.map((p) => (
-                      <Row
-                        key={p.id}
-                        icon={SlidersHorizontal}
-                        label={p.label}
-                        detail={p.models.join("、")}
-                        onPress={() => editProvider(p)}
+                {cfg.providers.map((p) => (
+                  <View style={s.card} key={p.id}>
+                    <Row
+                      icon={KeyRound}
+                      label={p.label}
+                      detail={p.models.join("、")}
+                      onPress={() => leaveOptions(() => editProvider(p))}
+                    />
+                    {cfg.modelParametersVersion === 1 && (
+                      <ModelOptionsPanel
+                        provider={p}
+                        current={
+                          p.id === route?.providerId ? route.model : undefined
+                        }
+                        edit={p.id === edit?.providerId ? edit : undefined}
+                        busy={busy}
+                        select={(next) =>
+                          leaveOptions(() => {
+                            setErr("");
+                            setEdit(next);
+                          })
+                        }
+                        onInput={(next) =>
+                          setEdit((open) =>
+                            open?.providerId === next.providerId &&
+                            open.model === next.model
+                              ? next
+                              : open,
+                          )
+                        }
+                        save={(modelParameters) =>
+                          change(
+                            "providers/" + p.id,
+                            "PATCH",
+                            { modelParameters },
+                            "ai",
+                          )
+                        }
+                        test={(model) => testSummary(p.id, model)}
                       />
-                    ))}
+                    )}
                   </View>
-                )}
+                ))}
                 <Button
                   icon={Plus}
                   label="添加供应商"
-                  onPress={() => editProvider()}
+                  onPress={() => leaveOptions(() => editProvider())}
                 />
                 <Text style={s.note}>
                   总结只发送必要的转写文本和发言人代号。服务费用由你选择的供应商收取。
@@ -814,7 +838,7 @@ export default function Settings({
                     hint="我的供应商"
                   />
                   <Field
-                    label="兼容 OpenAI 的服务地址"
+                    label="服务地址 · HTTPS"
                     value={base}
                     set={(v) => {
                       setBase(v);
@@ -835,20 +859,16 @@ export default function Settings({
                     set={setModels}
                     hint="填写服务商提供的模型 ID"
                   />
-                  <Field
-                    label="采样温度 · 0 到 2"
-                    value={temp}
-                    decimal
-                    set={setTemp}
-                  />
                 </View>
                 <Text style={s.note}>
                   请核实服务在中国大陆处理数据。更换服务地址需重新输入密钥。
+                  {cfg.modelParametersVersion === 1 &&
+                    "保存后可在高级选项中查看各模型的参数。"}
                 </Text>
                 <Button
                   label="保存供应商"
                   loading={busy}
-                  disabled={!canSave}
+                  disabled={!body}
                   onPress={saveProvider}
                 />
                 {provider && (
