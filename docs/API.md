@@ -10,9 +10,38 @@ type Point={text:string,sentenceIds:string[]}
 type Summary={views:Point[],agreements:Point[],open:Point[],actions:Point[]}
 type Conversation={id:string,spaceId:string|null,spaceName:string|null,readOnly:boolean,ownerName:string,title:string,startedAt:string,durationMs:number,memberIds:string[],status:"uploading"|"needs_speech"|"transcribing"|"needs_model"|"summarizing"|"done"|"failed",error:string|null,updatedAt:string,stale:boolean}
 type Detail=Conversation & {sentences:Sentence[],summary:Summary|null,reviewMode:"excerpts"|"summary"|null}
-type ModelParameters=Record<string,{temperature?:number}>
-type Provider={id:string,label:string,baseUrl:string,models:string[],temperature?:number,apiKeySet:boolean,modelParameters:ModelParameters,modelCapabilities:Record<string,{protocol:string,temperature:boolean}>}
-type Settings={version:string,modelParametersVersion:1,speechConfigured:boolean,providers:Provider[],route:{providerId:string,model:string}|null}
+type Protocol = "auto" | "deepseek/chat" | "openai/chat" | "kimi/chat" | "openai-compatible/v1/chat"
+type ModelOptions = {
+  protocol?: Protocol
+  thinking?: "enabled" | "disabled"
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+  temperature?: number
+  topP?: number
+  verbosity?: "low" | "medium" | "high"
+  cacheTtl?: "5m" | "1h"
+  maxOutputTokens?: number
+}
+type FieldKey = Exclude<keyof ModelOptions, "protocol">
+type ModelSchema = {
+  protocol: Exclude<Protocol, "auto">
+  allowedProtocols: Protocol[]
+  notes: string[]
+  fields: Array<{
+    key: FieldKey
+    type: "enum" | "number" | "integer"
+    label: string
+    description: string
+    values?: string[]
+    labels?: Record<string,string>
+    minimum?: number
+    maximum?: number
+    defaultValue?: number | string
+    visibleWhen?: {key:FieldKey,values:(string|null)[]}[]
+    conflictsWith?: FieldKey[]
+  }>
+}
+type Provider={id:string,label:string,baseUrl:string,models:string[],apiKeySet:boolean,modelOptions:Record<string,ModelOptions>,temperature?:number,modelParameters:Record<string,{temperature?:number}>,modelCapabilities:Record<string,{protocol:string,temperature:boolean}>}
+type Settings={version:string,modelSchemaVersion:1,modelProtocols:{id:Protocol,label:string}[],modelParametersVersion:1,speechConfigured:boolean,providers:Provider[],route:{providerId:string,model:string}|null}
 ```
 - GET /health
 - Browser GET /api/auth/oidc/start?challenge=<hex SHA256(verifier)> (verifier random 32 bytes hex string) returns through /api/auth/oidc/callback. The return page opens hearth://auth/callback?code=... or ?error=... and shows an 8-digit fallback code for browsers that block the link. Only the originating app with the matching verifier can exchange this single-use code within 90 seconds.
@@ -21,14 +50,32 @@ type Settings={version:string,modelParametersVersion:1,speechConfigured:boolean,
 - GET /api/me/photo and GET /api/members/:id/photo → {photoId:string,photo:string}. Owner only. Missing photos and other accounts’ member photos return 404. Each replacement generates a new UUID, including a re-upload of the same image. Personal and family photo bytes appear only in these two reads.
 - Photos must be 256 × 256 JPEGs up to 80 KiB before Base64 encoding, submitted as `data:image/jpeg;base64,...`. The server re-encodes the image without metadata. Send null to clear. Omitting photo on a member edit preserves the current image. IDs are server-assigned and cannot be provided on writes.
 - GET /api/members → Member[]. POST /api/members {name,color,avatar,photo?:string|null} → Member. PATCH /api/members/:id partial same → Member. DELETE /api/members/:id → {ok:true}
-- GET /api/settings → Settings. All settings writes return Settings. PUT /api/settings/speech {appKey,accessKeyId,accessKeySecret}. DELETE /api/settings/speech. POST /api/settings/providers {label,baseUrl,models,apiKey,modelParameters?}. PATCH /api/settings/providers/:id partial same. DELETE /api/settings/providers/:id. PUT /api/settings/route {providerId,model}. Keep the provider base URL, including its version path if any, without /chat/completions. Changing it requires a fresh API key.
-- When modelParametersVersion is 1, use modelCapabilities[model].temperature to decide whether to offer an override (0–2 inclusive). A compatible gateway may ignore this field. New settings use model defaults unless explicitly set. PATCH without modelParameters preserves applicable overrides. Sending the map replaces all overrides for this provider. Remove an entry to reset one model, or send {} for the whole map to reset all. Legacy provider-level temperature is honored on supported models until per-model settings take over. Older clients cannot overwrite a per-model map with a provider-wide value.
-- POST /api/settings/providers/:id/test {model} → {ok:true}. POST /api/settings/speech/test {} → {ok:true} (checks access, not project).
+- GET /api/settings → Settings. All settings writes return Settings. PUT /api/settings/speech {appKey,accessKeyId,accessKeySecret}. DELETE /api/settings/speech. POST /api/settings/speech/test {} → {ok:true} (checks access, not project). See [model settings](#model-settings) for model-specific calls.
 - GET /api/conversations → Conversation[] newest first. GET /api/conversations/:id → Detail. reviewMode is excerpts for transcript extracts, summary for a model review, and null when unavailable. All timestamps ISO.
 - POST /api/conversations {id:stable UUID generated on device,title,startedAt,durationMs,memberIds:string[],sizeBytes:number,md5?:string,spaceId?:string|null,settingsVersion:string|null} → {conversation:Detail,uploadUrl:string|null}. md5 is the lowercase hexadecimal file digest. Pass settings.version shown at consent, null if unavailable. Idempotent by id. PUT raw m4a bytes to uploadUrl as audio/mp4 without Authorization. URL null when already uploaded. POST /api/conversations/:id/complete {} → Detail. Poll GET for progress.
 - GET /api/conversations/:id/audio → {url:string}. DELETE /api/conversations/:id → {ok:true}.
 - PATCH /api/conversations/:id {speaker:string,memberId:string|null} OR {sentenceId:string,memberId?:string|null,text?:string} OR {title:string} → Detail. For a group, speaker is original label. Sentence ID overrides survive group changes. Summary attribution is rendered by server.
 - POST /api/conversations/:id/retry {settingsVersion:string} → Detail uses current settings after confirmation. Retries summary only if transcript exists.
+
+## Model settings
+
+`GET /api/settings` returns the caller's settings and an opaque `version`. Model keys stay in the encrypted account record. Supply a key on creation and whenever the base URL changes. Include the version path in the HTTPS base URL and omit `/chat/completions`. Selecting a protocol changes request encoding only.
+
+| Method and route | Body | Result |
+| --- | --- | --- |
+| `POST /api/settings/providers` | `{label,baseUrl,models,apiKey,version?,modelOptions?}` | Updated `Settings` |
+| `PATCH /api/settings/providers/:id` | Partial fields as above | Updated `Settings` |
+| `DELETE /api/settings/providers/:id` | `{}` | Updated `Settings` |
+| `PUT /api/settings/route` | `{providerId,model}` | Updated `Settings` |
+| `POST /api/settings/providers/:id/schema` | `{model,protocol?,version?}` | `ModelSchema` for a saved model, without contacting a model service |
+| `POST /api/settings/providers/:id/test` | `{model,version?}` | `{ok:true}` after one successful request with the saved configuration |
+
+- When `modelSchemaVersion` is 1, render the returned schema for the selected model. An omitted preview protocol uses the saved choice. Request `auto` explicitly to preview automatic routing. Match `allowedProtocols` against `modelProtocols` for labels. The resolved protocol can differ from the stored choice.
+- Require all `visibleWhen` clauses to match, treating an unset value as `null`. Drop hidden and conflicting overrides when a choice changes. Omit a field to use its default. The server rejects unknown fields, arbitrary payload extensions and invalid combinations. Protocol and model restrictions may narrow the ranges and choices above.
+- Include the current `version` on writes, previews and probes. It is mandatory when submitting `modelOptions`. A stale version returns HTTP 409 `SETTINGS_CHANGED`. Reload settings and ask the user to review the change. Do not automatically retry a probe. Changing settings invalidates earlier consent for pending work.
+- Each supplied `modelOptions` entry replaces that model’s complete override set. Other models keep their settings. For example, `{"version":"<settings.version>","modelOptions":{"example":{"maxOutputTokens":8192}}}` selects a custom output limit. Sending `{"version":"<settings.version>","modelOptions":{"example":{}}}` resets just that model to automatic routing and defaults. Removing a model clears its settings and any route pointing to it.
+- Summaries default to 4096 output tokens with an allowed range of 4096–16384. A probe uses the same saved protocol and sampling or reasoning options with a short test prompt, a 20-token cap and no summary-specific JSON format. Reasoning can exhaust the test budget before returning text. Probes never accept draft options or an alternate URL.
+- Legacy `modelParametersVersion:1` clients read `modelCapabilities[model].temperature` and submit a complete `modelParameters` temperature map. Omitted entries clear applicable temperatures only. Advanced fields remain unchanged. After migration, stale temperature values that conflict with thinking or Top P cannot reappear. The older provider-level `temperature` applies only until per-model settings take over. Never combine either legacy format with `modelOptions` in the same write.
 
 ## Shared spaces
 

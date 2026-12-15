@@ -1,33 +1,15 @@
 import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import { randomUUID, createHmac } from "node:crypto";
-import { isIP } from "node:net";
 import ipaddr from "ipaddr.js";
 import { z } from "zod";
-import { ModelError, type BoundModel } from "@soiljs/models";
-import { deepseekChat } from "@soiljs/models/deepseek";
-import { kimiChat } from "@soiljs/models/kimi";
-import { openaiChat } from "@soiljs/models/openai";
-import { openaiCompatibleChat } from "@soiljs/models/openai-compatible";
+import { ModelError } from "@soiljs/models";
+import { modelPlan, publicUrl } from "./model-schema.js";
+export { publicUrl };
 import { Fault, hash } from "./base.js";
 import type { Speech, Provider } from "./settings.js";
 import { parseSentences } from "./transcript.js";
 
-export function publicUrl(raw: string, signed = false) {
-  const url = new URL(raw);
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.hash ||
-    (!signed && url.search) ||
-    isIP(url.hostname.replace(/^\[|\]$/g, "")) ||
-    !url.hostname.includes(".") ||
-    url.hostname.endsWith(".local")
-  )
-    throw new Fault("INVALID_URL", "仅支持公网 HTTPS 服务地址");
-  return url;
-}
 // Resolve once per request and pin the validated address. Never follow redirects with secrets.
 async function external(
   url: URL,
@@ -183,36 +165,6 @@ function modelFault(error: unknown, metrics: ModelMetrics) {
   );
 }
 
-// Paths belong to the account. Never infer vendor-specific parameters just
-// from a model name on a third-party gateway, or rewrite the configured URL.
-export function modelPolicy(baseUrl: string, model: string) {
-  const url = publicUrl(baseUrl);
-  const host = url.hostname.replace(/\.$/, "");
-  const base = url.pathname.replace(/\/+$/, "");
-  const deepSeek =
-    url.origin === "https://api.deepseek.com" &&
-    (base === "" || base === "/v1");
-  const flash = deepSeek && model === "deepseek-flash";
-  const adapter = deepSeek
-    ? deepseekChat
-    : host === "api.openai.com"
-      ? openaiChat
-      : host === "api.moonshot.cn" || host === "api.moonshot.ai"
-        ? kimiChat
-        : openaiCompatibleChat;
-  const temperature =
-    !!adapter.meta.fields.temperature && (host !== "api.deepseek.com" || flash);
-  return { adapter, protocol: adapter.meta.protocolId, flash, temperature };
-}
-
-export function modelTemperature(p: Provider, name: string) {
-  if (!modelPolicy(p.baseUrl, name).temperature) return undefined;
-  if (p.modelParameters === undefined) return p.temperature;
-  return Object.hasOwn(p.modelParameters, name)
-    ? p.modelParameters[name].temperature
-    : undefined;
-}
-
 type ChatOptions = {
   probe?: boolean;
   metrics?: ModelMetrics;
@@ -229,14 +181,11 @@ export async function chat(
 ) {
   const url = publicUrl(p.baseUrl);
   const metrics = options.metrics ?? {};
-  const { adapter, flash } = modelPolicy(p.baseUrl, model);
-  const temperature = modelTemperature(p, model);
+  const { adapter, fields, timeoutMs } = modelPlan(p, model, !!options.probe);
   const base = url.pathname.replace(/\/+$/, "");
   const baseUrl = url.origin + base;
   url.pathname = base + "/chat/completions";
-  const signal = AbortSignal.timeout(
-    flash && !options.probe ? 120_000 : 90_000,
-  );
+  const signal = AbortSignal.timeout(timeoutMs);
   let failure: Fault | undefined;
   let sent = false;
   // The SDK must always use Hearth's pinned HTTPS transport, including probes.
@@ -270,34 +219,13 @@ export async function chat(
   };
   let result;
   try {
-    const common = {
+    const bound = adapter.bind({
+      ...fields,
       model,
       baseUrl,
       apiKey: p.apiKey,
       fetch: pinnedFetch,
-      maxOutputTokens: options.probe ? 20 : 4096,
-    };
-    const sampling = temperature !== undefined ? { temperature } : {};
-    let bound: BoundModel;
-    if (adapter === deepseekChat)
-      bound = deepseekChat.bind({
-        ...common,
-        ...sampling,
-        ...(flash ? { thinking: { type: "disabled" as const } } : {}),
-        ...(flash && !options.probe
-          ? { responseFormat: { type: "json_object" as const } }
-          : {}),
-      });
-    else if (adapter === openaiChat) bound = openaiChat.bind(common);
-    else if (adapter === kimiChat) bound = kimiChat.bind(common);
-    else
-      bound = openaiCompatibleChat.bind({
-        ...common,
-        ...sampling,
-        ...(url.hostname === "dashscope.aliyuncs.com"
-          ? { extraBody: { enable_thinking: false } }
-          : {}),
-      });
+    });
     metrics.protocolId = bound.protocolId;
     result = await bound.generate({
       messages: [
