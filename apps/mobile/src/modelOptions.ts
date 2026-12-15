@@ -1,9 +1,11 @@
+import { own, type Options, type Protocol } from "./modelSchema";
 import type { Services } from "./model";
 
 type Capability = { protocol: string; temperature: boolean };
 export type ModelParameters = Record<string, { temperature?: number }>;
 export type Provider = Services["providers"][number] & {
   models: string[];
+  modelOptions?: Record<string, Options>;
   apiKeySet: boolean;
   // Older services only expose a single provider-level temperature. Never
   // infer per-model support from it or write it back on an unrelated edit.
@@ -14,13 +16,9 @@ export type Provider = Services["providers"][number] & {
 export type Config = Omit<Services, "providers"> & {
   providers: Provider[];
   modelParametersVersion?: number;
+  modelSchemaVersion?: number;
+  modelProtocols?: Protocol[];
 };
-
-function own<T>(values: Record<string, T> | undefined, key: string) {
-  return values && Object.prototype.hasOwnProperty.call(values, key)
-    ? values[key]
-    : undefined;
-}
 
 export function modelOption(p: Provider, model: string) {
   const cap = own(p.modelCapabilities, model);

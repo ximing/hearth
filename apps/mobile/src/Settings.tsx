@@ -21,14 +21,17 @@ import {
   UsersRound,
   HeartHandshake,
   KeyRound,
+  SlidersHorizontal,
   type LucideIcon,
 } from "lucide-react-native";
-import { api, message } from "./api";
+import { api, message, RequestError } from "./api";
 import { SpacePanel, type Spaces } from "./Space";
 import { EditableAvatar } from "./EditableAvatar";
 import { useScreenDialog } from "./Dialog";
 import { s, c, Avatar, Tag, Button, Top, QuietLink } from "./ui";
 import type { Member, User } from "./model";
+import ModelEditor from "./ModelEditor";
+import { modelPatch } from "./modelSchema";
 import { ModelOptionsPanel, type ModelEdit } from "./ModelOptionsPanel";
 import {
   providerBody,
@@ -43,6 +46,7 @@ type Panel =
   | "family"
   | "member"
   | "ai"
+  | "parameters"
   | "provider"
   | "speech"
   | "route";
@@ -80,6 +84,7 @@ const titles = {
   member: "成员档案",
   ai: "总结模型",
   provider: "供应商设置",
+  parameters: "模型参数",
   speech: "语音转写",
   route: "选择总结模型",
 };
@@ -90,6 +95,7 @@ const parent: Record<Panel, Panel> = {
   ai: "mine",
   member: "family",
   provider: "ai",
+  parameters: "ai",
   speech: "mine",
   route: "ai",
 };
@@ -223,6 +229,18 @@ export default function Settings({
   const [label, setLabel] = useState(""),
     [base, setBase] = useState(""),
     [models, setModels] = useState("");
+  const modelBack = useRef<(() => void) | null>(null);
+  const [focusedModel, setFocusedModel] = useState("");
+  const protocols =
+    cfg?.modelSchemaVersion === 1 ? cfg.modelProtocols : undefined;
+  function openParameters(p: Provider) {
+    if (lock.current) return;
+    setProvider(p);
+    setFocusedModel(
+      p.id === cfg?.route?.providerId ? cfg.route.model : p.models[0],
+    );
+    go("parameters");
+  }
   const [edit, setEdit] = useState<ModelEdit>();
   const editing = cfg?.providers.find((p) => p.id === edit?.providerId);
   const unsaved =
@@ -252,6 +270,10 @@ export default function Settings({
   const back = () => {
     if (!lock.current) {
       if (page === "space" && spaceBack.current?.()) return;
+      if (page === "parameters") {
+        modelBack.current?.();
+        return;
+      }
       if (edit) {
         leaveOptions(() => setEdit(undefined));
         return;
@@ -275,12 +297,36 @@ export default function Settings({
     try {
       await action();
     } catch (e) {
-      if (page === "ai") prompt("未能完成操作", message(e));
+      if (
+        ["ai", "parameters", "provider"].includes(page) &&
+        e instanceof RequestError &&
+        (e.status === 409 || e.status === 404)
+      ) {
+        refreshPrompt();
+      } else if (page === "ai" || page === "parameters")
+        prompt("未能完成操作", message(e));
       else setErr(message(e));
     } finally {
       lock.current = false;
       setBusy(false);
     }
+  }
+  function refreshPrompt() {
+    prompt(
+      "设置已更新",
+      "当前配置已变化。重新读取后，请核对并重新编辑。未保存的修改会丢弃。",
+      [
+        { text: "取消", style: "cancel" },
+        {
+          text: "重新读取",
+          onPress: () =>
+            run(async () => {
+              setCfg(await api<Config>("/api/settings"));
+              go("ai");
+            }),
+        },
+      ],
+    );
   }
   const load = () =>
     run(async () => {
@@ -362,22 +408,81 @@ export default function Settings({
   const path = provider ? "providers/" + provider.id : "providers";
   const needsKey = !provider?.apiKeySet || provider.baseUrl !== base.trim();
   const body = providerBody(provider, label, base, models, secret);
-  const saveProvider = () =>
-    body && change(path, provider ? "PATCH" : "POST", body, "ai");
+  function saveProvider() {
+    if (!body || lock.current) return;
+    const submit = () =>
+      change(
+        path,
+        provider ? "PATCH" : "POST",
+        protocols ? { ...body, version: cfg?.version } : body,
+        "ai",
+      );
+    if (provider && provider.models.some((id) => !body.models.includes(id))) {
+      confirm(
+        "移除部分模型？",
+        "移除的模型会同时清空参数。若移除正在使用的模型，需重新选择总结模型。",
+        "移除并保存",
+        submit,
+      );
+    } else void submit();
+  }
   const speech = cfg?.speechConfigured;
   const testSummary = (id: string, model: string) =>
     prompt(
       "测试模型",
       "向 " +
         model +
-        " 发送一条简短测试消息，可能产生少量费用。不会发送家庭对话。",
+        " 发送简短消息，不会发送家庭对话。测试可能产生少量费用，输出上限为 20 个 Token。开启思考时可能没有正文返回。",
       [
         { text: "取消" },
         {
           text: "测试",
-          onPress: () => test("providers/" + id, { model }, "已收到模型回复。"),
+          onPress: () =>
+            test(
+              "providers/" + id,
+              protocols ? { model, version: cfg?.version } : { model },
+              "已收到模型回复。",
+            ),
         },
       ],
+    );
+  if (page === "parameters" && provider && cfg && protocols)
+    return (
+      <ModelEditor
+        key={cfg.version}
+        provider={provider}
+        version={cfg.version}
+        protocols={protocols}
+        initialModel={focusedModel}
+        current={
+          cfg.route?.providerId === provider.id ? cfg.route.model : undefined
+        }
+        busy={busy}
+        backRef={modelBack}
+        back={() => go("ai")}
+        refreshPrompt={refreshPrompt}
+        test={(model) => testSummary(provider.id, model)}
+        save={(model, options) =>
+          run(async () => {
+            const updated = await api<Config>(
+              "/api/settings/providers/" + provider.id,
+              "PATCH",
+              modelPatch(cfg.version, model, options),
+            );
+            const fresh = updated.providers.find((p) => p.id === provider.id);
+            if (
+              updated.modelSchemaVersion !== 1 ||
+              !fresh?.models.includes(model)
+            ) {
+              refreshPrompt();
+              return;
+            }
+            setProvider(fresh);
+            setFocusedModel(model);
+            setCfg(updated);
+          })
+        }
+      />
     );
   return (
     <KeyboardAvoidingView
@@ -744,39 +849,64 @@ export default function Settings({
                       detail={p.models.join("、")}
                       onPress={() => leaveOptions(() => editProvider(p))}
                     />
-                    {cfg.modelParametersVersion === 1 && (
-                      <ModelOptionsPanel
-                        provider={p}
-                        current={
-                          p.id === route?.providerId ? route.model : undefined
-                        }
-                        edit={p.id === edit?.providerId ? edit : undefined}
-                        busy={busy}
-                        select={(next) =>
-                          leaveOptions(() => {
-                            setErr("");
-                            setEdit(next);
-                          })
-                        }
-                        onInput={(next) =>
-                          setEdit((open) =>
-                            open?.providerId === next.providerId &&
-                            open.model === next.model
-                              ? next
-                              : open,
-                          )
-                        }
-                        save={(modelParameters) =>
-                          change(
-                            "providers/" + p.id,
-                            "PATCH",
-                            { modelParameters },
-                            "ai",
-                          )
-                        }
-                        test={(model) => testSummary(p.id, model)}
-                      />
+                    {protocols && (
+                      <>
+                        <View style={s.rule} />
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={busy}
+                          accessibilityLabel={p.label + "，模型参数与协议"}
+                          onPress={() => openParameters(p)}
+                          style={({ pressed }) => [
+                            s.row,
+                            { minHeight: 46, opacity: pressed ? 0.6 : 1 },
+                          ]}
+                        >
+                          <SlidersHorizontal color={c.green} size={17} />
+                          <Text
+                            style={[s.body, s.bold, s.grow, { color: c.green }]}
+                          >
+                            模型参数与协议
+                          </Text>
+                          <Text style={s.note}>{p.models.length} 个模型</Text>
+                          <ChevronRight size={17} color={c.soft} />
+                        </Pressable>
+                      </>
                     )}
+                    {!cfg.modelSchemaVersion &&
+                      cfg.modelParametersVersion === 1 && (
+                        <ModelOptionsPanel
+                          provider={p}
+                          current={
+                            p.id === route?.providerId ? route.model : undefined
+                          }
+                          edit={p.id === edit?.providerId ? edit : undefined}
+                          busy={busy}
+                          select={(next) =>
+                            leaveOptions(() => {
+                              setErr("");
+                              setEdit(next);
+                            })
+                          }
+                          onInput={(next) =>
+                            setEdit((open) =>
+                              open?.providerId === next.providerId &&
+                              open.model === next.model
+                                ? next
+                                : open,
+                            )
+                          }
+                          save={(modelParameters) =>
+                            change(
+                              "providers/" + p.id,
+                              "PATCH",
+                              { modelParameters },
+                              "ai",
+                            )
+                          }
+                          test={(model) => testSummary(p.id, model)}
+                        />
+                      )}
                   </View>
                 ))}
                 <Button
@@ -862,8 +992,10 @@ export default function Settings({
                 </View>
                 <Text style={s.note}>
                   请核实服务在中国大陆处理数据。更换服务地址需重新输入密钥。
-                  {cfg.modelParametersVersion === 1 &&
-                    "保存后可在高级选项中查看各模型的参数。"}
+                  {protocols
+                    ? "保存后可为每个模型选择协议和参数。"
+                    : cfg.modelParametersVersion === 1 &&
+                      "保存后可在高级选项中查看各模型的参数。"}
                 </Text>
                 <Button
                   label="保存供应商"

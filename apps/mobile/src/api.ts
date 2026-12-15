@@ -35,7 +35,10 @@ export async function api<T>(
   if (!auth && path !== "/api/auth/oidc/mobile-exchange")
     throw new RequestError(401, "请重新登录。");
   const cancel = new AbortController();
-  const timeout = setTimeout(() => cancel.abort(), 30000);
+  // The model probe may consume up to 90 seconds upstream, including reasoning.
+  const probe =
+    method === "POST" && /^\/api\/settings\/providers\/[^/]+\/test$/.test(path);
+  const timeout = setTimeout(() => cancel.abort(), probe ? 95000 : 30000);
   try {
     const res = await fetch(base + path, {
       method,
@@ -59,6 +62,13 @@ export async function api<T>(
         result?.message || "服务暂时不可用，请稍后再试。",
       );
     return result as T;
+  } catch (e) {
+    if (probe && cancel.signal.aborted)
+      throw new RequestError(
+        408,
+        "测试等待超时。请求可能已经送达，请先核对服务商用量再决定是否重试。",
+      );
+    throw e;
   } finally {
     clearTimeout(timeout);
   }
