@@ -6,40 +6,82 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import { Pause, Play } from "lucide-react-native";
+import { normalizedTitle } from "./topic";
+import { Pause, Pencil, Play } from "lucide-react-native";
 import { c, s, Scene } from "./ui";
 import { speechCoverage } from "./speechCoverage";
 import { clock, when, type Sentence } from "./model";
+
+export function TopicLabel({
+  title,
+  onEdit,
+  compact = false,
+}: {
+  title: string;
+  onEdit?: () => void;
+  compact?: boolean;
+}) {
+  const { width } = useWindowDimensions();
+  const label = normalizedTitle(title);
+  const text = (
+    <Text
+      accessibilityRole="header"
+      style={[
+        compact
+          ? [s.body, s.bold, { fontSize: 16, textAlign: "center" }]
+          : [
+              s.title,
+              {
+                fontSize: width < 350 ? 23 : 26,
+                lineHeight: width < 350 ? 32 : 37,
+              },
+            ],
+        { flexShrink: 1 },
+      ]}
+      numberOfLines={compact ? 1 : 2}
+    >
+      {label}
+    </Text>
+  );
+  if (!onEdit) return text;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={"编辑话题，" + label}
+      onPress={onEdit}
+      style={({ pressed }) => [
+        s.row,
+        { gap: 7, minHeight: 44, opacity: pressed ? 0.6 : 1 },
+        compact && { flex: 1, justifyContent: "center" },
+      ]}
+    >
+      {text}
+      <Pencil color={c.primary} size={compact ? 15 : 17} strokeWidth={1.8} />
+    </Pressable>
+  );
+}
 
 export function RecordingTitle({
   title,
   startedAt,
   scope,
+  onEdit,
 }: {
   title: string;
   startedAt: string;
   scope?: string;
+  onEdit?: () => void;
 }) {
   const { width, fontScale, height } = useWindowDimensions();
   const decorate =
-    width >= 360 && fontScale <= 1.2 && height >= 580 && title.length <= 14;
+    width >= 360 &&
+    fontScale <= 1.2 &&
+    height >= 580 &&
+    normalizedTitle(title).length <= (onEdit ? 8 : 14);
   return (
     <View style={[s.row, { gap: 4 }]}>
       <View style={[s.grow, { gap: 4 }]}>
-        <Text
-          accessibilityRole="header"
-          style={[
-            s.title,
-            s.serif,
-            {
-              fontSize: width < 350 ? 23 : 26,
-              lineHeight: width < 350 ? 32 : 37,
-            },
-          ]}
-          numberOfLines={2}
-        >
-          {title}
-        </Text>
+        <TopicLabel title={title} onEdit={onEdit} />
         <Text style={s.note}>
           {when(startedAt)}
           {scope ? "  ·  " + scope : ""}

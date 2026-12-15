@@ -51,6 +51,7 @@ import {
   type Transfer,
 } from "../src/outbox";
 import { localNotice, listScope } from "../src/recordingView";
+import { normalizedTitle } from "../src/topic";
 import { LocalReview, transferLabel } from "../src/LocalReview";
 import { Button, Fire, Scene, Wordmark, QuietLink, c, s } from "../src/ui";
 import { Ritual, Setup } from "../src/Ritual";
@@ -236,7 +237,7 @@ function Entry({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={[
-        row.title,
+        normalizedTitle(row.title),
         when(row.startedAt),
         savedDuration(row.durationMs),
         audienceLabel,
@@ -295,7 +296,7 @@ function Entry({
           style={[s.body, s.bold, { fontSize: 16 }]}
           numberOfLines={home ? 1 : 2}
         >
-          {row.title}
+          {normalizedTitle(row.title)}
         </Text>
         <View style={[s.row, { gap: 5, rowGap: 1, flexWrap: "wrap" }]}>
           <View style={[s.row, { gap: 5 }]}>
@@ -569,7 +570,9 @@ function Home({
   const shown = home
     ? list.slice(0, 2)
     : list.filter((row) =>
-        (row.title + when(row.startedAt)).includes(query.trim()),
+        (normalizedTitle(row.title) + when(row.startedAt)).includes(
+          query.trim(),
+        ),
       );
   const exporting = exportBusy(transfers);
   const selectedLocal = local.find((r) => r.id === detail);
@@ -656,6 +659,18 @@ function Home({
         back={() => setScreen(previous)}
         changed={() => {
           refreshLocal();
+          void cloudList();
+        }}
+        topicChanged={({ id, title, spaceId, spaceName, updatedAt }) => {
+          // Update cached rows before returning to a filtered list. cloudList
+          // advances latestList synchronously, invalidating pre-edit requests.
+          setRemote((rows) =>
+            rows.map((row) =>
+              row.id === id
+                ? { ...row, title, spaceId, spaceName, updatedAt }
+                : row,
+            ),
+          );
           void cloudList();
         }}
         settings={settings}
@@ -779,7 +794,7 @@ function Home({
                       {savedDuration(row.durationMs)}
                     </Text>
                     <Text style={s.note} numberOfLines={2}>
-                      {row.title} · {when(row.startedAt)}
+                      {normalizedTitle(row.title)} · {when(row.startedAt)}
                     </Text>
                     <Text style={[s.note, { color: c.warm }]}>
                       {localNotice(row, transfers[row.id])}

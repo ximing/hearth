@@ -235,7 +235,11 @@ export function LocalReview({
         }
       />
       <ScrollView contentContainerStyle={s.page}>
-        <RecordingTitle title={row.title} startedAt={row.startedAt} />
+        <RecordingTitle
+          title={row.title}
+          startedAt={row.startedAt}
+          scope={gap || !durationMs ? undefined : "同步后可编辑话题"}
+        />
         <View
           style={[
             s.card,

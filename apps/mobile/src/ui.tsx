@@ -208,25 +208,29 @@ export function Top({
   title,
   right,
   compactTitle,
+  center,
 }: {
   onBack: () => void;
   title: string;
   right?: React.ReactNode;
   compactTitle?: boolean;
+  center?: React.ReactNode;
 }) {
   return (
     <View style={[s.between, { paddingHorizontal: 12, paddingVertical: 6 }]}>
       <IconButton label="返回" icon={ChevronLeft} onPress={onBack} />
-      <Text
-        numberOfLines={compactTitle ? 1 : undefined}
-        style={[
-          s.body,
-          s.bold,
-          { flex: 1, textAlign: "center", fontSize: compactTitle ? 16 : 17 },
-        ]}
-      >
-        {title}
-      </Text>
+      {center ?? (
+        <Text
+          numberOfLines={compactTitle ? 1 : undefined}
+          style={[
+            s.body,
+            s.bold,
+            { flex: 1, textAlign: "center", fontSize: compactTitle ? 16 : 17 },
+          ]}
+        >
+          {title}
+        </Text>
+      )}
       {right ?? <View style={{ width: 44 }} />}
     </View>
   );

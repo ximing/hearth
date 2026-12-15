@@ -41,6 +41,7 @@ import {
   type Invitation,
   type Space,
 } from "./sharing";
+import { normalizedTitle } from "./topic";
 import { when, type Conversation } from "./model";
 
 export function useSpaces(userId: string) {
@@ -585,7 +586,7 @@ export function SpacePanel({
               <Circle size={22} color={c.soft} fill="none" />
             )}
             <View style={s.grow}>
-              <Text style={[s.body, s.bold]}>{row.title}</Text>
+              <Text style={[s.body, s.bold]}>{normalizedTitle(row.title)}</Text>
               <Text style={s.note}>
                 {row.spaceName || "个人空间"} · {when(row.startedAt)}
               </Text>

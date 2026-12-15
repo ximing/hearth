@@ -14,7 +14,10 @@ import {
 } from "react-native";
 import { canCollapseDetails, transcriptRows } from "./transcript";
 import { SummaryNotes } from "./SummaryNotes";
-import { Playback, RecordingTitle } from "./Playback";
+import { refreshDetail, type DetailRequest } from "./detailRequest";
+import { TopicEditor } from "./TopicEditor";
+import { canRename, normalizedTitle, saveTopic, TopicError } from "./topic";
+import { Playback, RecordingTitle, TopicLabel } from "./Playback";
 import { TranscriptLine } from "./TranscriptLine";
 import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import {
@@ -34,7 +37,7 @@ import {
   dismissDialog,
   useScreenDialog,
 } from "./Dialog";
-import { api, message, RequestError } from "./api";
+import { api, assertOwner, message, RequestError } from "./api";
 import { SpaceChooser, type Spaces } from "./Space";
 import {
   ownership,
@@ -72,6 +75,7 @@ type Props = {
   submit: (ms?: number) => void;
   back: () => void;
   changed: () => void;
+  topicChanged: (detail: Detail) => void;
   settings: (initial: "family" | "ai" | "speech" | "space") => void;
 };
 type Editor = {
@@ -94,6 +98,7 @@ export default function Review({
   submit,
   back,
   changed,
+  topicChanged,
   settings,
 }: Props) {
   const { width, height, fontScale } = useWindowDimensions();
@@ -108,6 +113,8 @@ export default function Review({
   const readOnly = !!record?.readOnly;
   const [error, setError] = useState("");
   const lock = useRef(false);
+  const latestDetail = useRef<DetailRequest>({ generation: 0 }).current;
+  const [renaming, setRenaming] = useState(false);
   const [doing, setDoing] = useState(false);
   const [tab, setTab] = useState<(typeof tabs)[number]>("回顾");
   const [filter, setFilter] = useState("");
@@ -156,21 +163,25 @@ export default function Review({
     ["uploading", "transcribing", "summarizing"].includes(record.status);
   const load = async () => {
     if (local) return;
-    try {
-      const item = await api<Detail>(path);
-      setRecord(item);
-      setError("");
-    } catch (e) {
-      if (readOnly || (e instanceof RequestError && e.status === 404)) {
-        setRecord(null);
-        setAudioUrl(null);
-        setSeek(null);
-        setEditor(null);
-        setMoving(false);
-        changed();
-      }
-      setError(message(e));
-    }
+    await refreshDetail(
+      latestDetail,
+      () => api<Detail>(path),
+      (item) => {
+        setRecord(item);
+        setError("");
+      },
+      (e) => {
+        if (readOnly || (e instanceof RequestError && e.status === 404)) {
+          setRecord(null);
+          setAudioUrl(null);
+          setSeek(null);
+          setEditor(null);
+          setMoving(false);
+          changed();
+        }
+        setError(message(e));
+      },
+    );
   };
   useEffect(() => {
     let active = true;
@@ -190,16 +201,20 @@ export default function Review({
       });
     return () => {
       active = false;
+      latestDetail.generation++;
     };
   }, [local?.uri]);
   useEffect(() => {
-    if ((!updating && !readOnly) || local || doing) return;
-    const tick = setInterval(
-      () => {
-        if (AppState.currentState === "active") void load();
-      },
-      updating ? 4500 : 15000,
-    );
+    if (local || doing || renaming) return;
+    const tick =
+      updating || readOnly
+        ? setInterval(
+            () => {
+              if (AppState.currentState === "active") void load();
+            },
+            updating ? 4500 : 15000,
+          )
+        : undefined;
     const listener = AppState.addEventListener("change", (state) => {
       if (state === "active") void load();
     });
@@ -207,7 +222,7 @@ export default function Review({
       clearInterval(tick);
       listener.remove();
     };
-  }, [updating, local?.uri, doing, readOnly]);
+  }, [updating, local?.uri, doing, readOnly, renaming]);
   useEffect(() => {
     if (seek === null) return;
     if (audio.isLoaded && audioUrl) {
@@ -264,6 +279,7 @@ export default function Review({
   async function act(work: () => Promise<void>) {
     if (readOnly || lock.current) return;
     lock.current = true;
+    latestDetail.generation++;
     setDoing(true);
     try {
       await work();
@@ -272,6 +288,43 @@ export default function Review({
     } finally {
       lock.current = false;
       setDoing(false);
+    }
+  }
+  const rename =
+    canRename(record, !!local) && !busy && !doing
+      ? () => {
+          if (lock.current) return;
+          latestDetail.generation++;
+          setRenaming(true);
+        }
+      : undefined;
+  async function updateTopic(base: string, draft: string) {
+    if (!record || !rename || lock.current)
+      throw new TopicError("暂时不能修改，请稍后重试。");
+    lock.current = true;
+    const request = ++latestDetail.generation;
+    try {
+      const result = await saveTopic(
+        id,
+        base,
+        draft,
+        (url, method, data) => {
+          assertOwner(userId);
+          if (request !== latestDetail.generation)
+            throw new TopicError("对话已变更，请刷新后重试。");
+          return api(url, method, data);
+        },
+        record,
+      );
+      assertOwner(userId);
+      if (request === latestDetail.generation) {
+        setRecord(result.detail);
+        setError("");
+        topicChanged(result.detail);
+      }
+      return result;
+    } finally {
+      lock.current = false;
     }
   }
   function moveTo(next: Space | null) {
@@ -456,14 +509,23 @@ export default function Review({
             <RecordingTitle
               title={record.title}
               startedAt={record.startedAt}
-              scope={collapsible ? ownership(record) : undefined}
+              scope={
+                local || record.status === "uploading"
+                  ? "同步后可编辑话题"
+                  : collapsible
+                    ? ownership(record)
+                    : undefined
+              }
+              onEdit={rename}
             />
           )}
           {showDetails && (
             <View style={{ gap: 10 }}>
               {reading && (
                 <View style={{ gap: 5 }}>
-                  <Text style={[s.heading, s.serif]}>{record.title}</Text>
+                  <Text style={[s.heading, s.serif]}>
+                    {normalizedTitle(record.title)}
+                  </Text>
                   <Text style={s.note}>{when(record.startedAt)}</Text>
                 </View>
               )}
@@ -823,7 +885,12 @@ export default function Review({
     <View style={s.grow}>
       <Top
         onBack={back}
-        title={reading && record?.title ? record.title : "这次围炉"}
+        title={reading && record ? normalizedTitle(record.title) : "这次围炉"}
+        center={
+          reading && record && rename ? (
+            <TopicLabel title={record.title} onEdit={rename} compact />
+          ) : undefined
+        }
         compactTitle={reading}
         right={
           record && !readOnly && !busy ? (
@@ -832,6 +899,7 @@ export default function Review({
               label="更多对话操作"
               onPress={() => {
                 prompt("这次围炉", ownership(record, !!local), [
+                  ...(rename ? [{ text: "编辑话题", onPress: rename }] : []),
                   ...(canMove(record)
                     ? [
                         {
@@ -870,7 +938,14 @@ export default function Review({
           <RecordingTitle
             title={record.title}
             startedAt={record.startedAt}
-            scope={collapsible ? ownership(record) : undefined}
+            scope={
+              local || record.status === "uploading"
+                ? "同步后可编辑话题"
+                : collapsible
+                  ? ownership(record)
+                  : undefined
+            }
+            onEdit={rename}
           />
         )}
         <Playback
@@ -906,6 +981,14 @@ export default function Review({
           />
         )}
       />
+      {renaming && record && rename && (
+        <TopicEditor
+          title={record.title}
+          space={record.spaceId ? record.spaceName || "共同空间" : null}
+          save={updateTopic}
+          close={() => setRenaming(false)}
+        />
+      )}
       <Modal
         transparent
         visible={!readOnly && !!editor}

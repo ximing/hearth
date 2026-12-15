@@ -357,6 +357,117 @@ test("isolated multi-account acceptance with the real HTTP routes and in-memory 
     },
   );
   await t.test(
+    "only the recording owner can rename it, without rescheduling work or changing its contents or order",
+    async () => {
+      const author = await account("录音发起人");
+      const host = await account("空间创建者");
+      const room = (await make(host, "测试空间")).id;
+      await join(author, (await invite(host, room)).code);
+      const id = randomUUID(),
+        newer = randomUUID();
+      const path = "conversations/" + id;
+      const rename = (title: string) => call(author, "PATCH", path, { title });
+      await create(author, id);
+      await complete(author, id);
+      await create(author, newer);
+      await complete(author, newer);
+      await db.execute(
+        sql`UPDATE conversations SET started_at=now()-interval '1 day' WHERE id=${id}`,
+      );
+
+      await call(host, "PATCH", path, { title: "私有" }, 404);
+      await call(
+        { ...author, token: secret() },
+        "PATCH",
+        path,
+        { title: "未登录" },
+        401,
+      );
+      for (const body of [
+        { title: null },
+        { title: "话".repeat(201) },
+        { title: "修改", spaceId: room },
+        { title: "修改", sentenceId: "1", text: "覆盖" },
+        { title: "修改", expectedTitle: "周末" },
+      ])
+        await call(author, "PATCH", path, body, 400);
+      assert.equal((await read(author, id)).title, "周末");
+      assert.equal(
+        (await rename("  " + "题".repeat(200) + "  ")).title,
+        "题".repeat(200),
+      );
+      assert.equal((await rename("   ")).title, "");
+      assert.equal((await rename("围炉时光")).title, "围炉时光");
+
+      await move(author, [id], room);
+      await call(host, "PATCH", path, { title: "只读" }, 404);
+      await call(c, "PATCH", path, { title: "旁观" }, 404);
+      const lines = [
+        {
+          id: "1",
+          text: "测试",
+          speaker: "A",
+          startMs: 0,
+          endMs: 500,
+          memberId: null,
+        },
+      ];
+      const summary = {
+        views: [{ text: "测试", sentenceIds: ["1"] }],
+        open: [],
+        agreements: [],
+        actions: [],
+      };
+      await db.execute(sql`UPDATE conversations SET sentences=${JSON.stringify(lines)}::jsonb,
+        summary=${JSON.stringify(summary)}::jsonb,summary_source='{"model":"test"}',
+        status='done',task='mock',md5=repeat('a',32),updated_at=now()-interval '1 hour' WHERE id=${id}`);
+      await db.execute(sql`INSERT INTO summary_history(conversation_id,source,summary)
+        SELECT id,summary_source,summary FROM conversations WHERE id=${id}`);
+      const snapshot = () =>
+        first(
+          db,
+          sql`SELECT to_jsonb(c)-'title'-'updated_at' AS fields,
+            (SELECT jsonb_agg(h) FROM summary_history h WHERE h.conversation_id=c.id) AS history
+            FROM conversations c WHERE id=${id}`,
+        );
+      const initial = await snapshot();
+      const prior = await read(author, id);
+      const result = await rename("  新主题  ");
+      assert.notEqual(result.updatedAt, prior.updatedAt);
+      assert.deepEqual(result, {
+        ...prior,
+        title: "新主题",
+        updatedAt: result.updatedAt,
+      });
+      assert.deepEqual(await snapshot(), initial);
+      assert.equal((await read(host, id)).readOnly, true);
+      assert.equal((await list(host))[0].title, "新主题");
+      const rows = await list(author);
+      assert.deepEqual(
+        rows.map((row: { id: string }) => row.id),
+        [newer, id],
+      );
+      assert.equal(rows[1].title, "新主题");
+      assert.equal((await create(author, id)).conversation.title, "新主题");
+
+      await Promise.all([
+        rename("修订"),
+        call(author, "PATCH", path, { sentenceId: "1", text: "已校对" }),
+      ]);
+      const edited = await read(author, id);
+      assert.equal(edited.title, "修订");
+      assert.equal(edited.sentences[0].text, "已校对");
+      assert.equal(edited.stale, true);
+      const stale = await snapshot();
+      await rename("另一设备保存");
+      assert.equal((await read(author, id)).title, "另一设备保存");
+      assert.deepEqual(await snapshot(), stale);
+      await call(author, "DELETE", path);
+      await call(author, "PATCH", path, { title: "已删除" }, 404);
+      await read(host, id, 404);
+    },
+  );
+  await t.test(
     "explicit history, per-owner atomic moves, multiple spaces and no inherited access",
     async () => {
       const privateId = randomUUID();
@@ -575,6 +686,9 @@ test("isolated multi-account acceptance with the real HTTP routes and in-memory 
           throw Error("unexpected poll");
         },
         chat: async () => {
+          await call(host, "PATCH", "conversations/" + id, {
+            title: "处理中改名",
+          });
           await leave(visitor, home);
           return JSON.stringify({
             views: [],
@@ -586,6 +700,8 @@ test("isolated multi-account acceptance with the real HTTP routes and in-memory 
       });
       const done = await read(host, id);
       assert.equal(done.status, "done");
+      assert.equal(done.title, "处理中改名");
+      assert.equal(done.stale, false);
       assert.equal(done.spaceId, null);
       await read(visitor, id, 404);
       await audio(visitor, id, 404);
