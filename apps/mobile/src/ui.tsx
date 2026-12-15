@@ -1,9 +1,7 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect } from "react";
 import {
   Image,
   ActivityIndicator,
-  Animated,
-  Easing,
   Pressable,
   StyleSheet,
   Text,
@@ -11,32 +9,43 @@ import {
   type ViewStyle,
 } from "react-native";
 import { ChevronLeft, type LucideIcon } from "lucide-react-native";
-import Svg, {
-  Circle,
-  Ellipse,
-  G,
-  Path,
-  Rect,
-  Defs,
-  LinearGradient,
-  Stop,
-} from "react-native-svg";
 import { loadPhoto } from "./api";
 import type { Member } from "./model";
 
 export const c = {
-  paper: "#FAF7F0",
-  ink: "#30251F",
-  soft: "#74645A",
-  faint: "#EEE7D9",
-  line: "#E7DFD0",
-  warm: "#B94929",
-  light: "#F7E6D8",
-  green: "#526C56",
-  leaf: "#E7ECE0",
-  card: "#FFFEFA",
+  paper: "#FCFAF4",
+  ink: "#203C34",
+  soft: "#5D736A",
+  muted: "#78887C",
+  line: "#E3E7DC",
+  primary: "#277059",
+  tint: "#E4F1E5",
+  blue: "#3985A3",
+  sky: "#E2F1F6",
+  apricot: "#F7C06F",
+  warm: "#AA582D",
+  cream: "#FAEED7",
+  white: "#FFFFFF",
+  card: "#FFFFFF",
+  placeholder: "#687A6F",
+  faint: "#F0F1E9",
+  green: "#277059",
+  leaf: "#E4F1E5",
+  light: "#FAEED7",
+  accent: "#F7C06F",
+  danger: "#AE3E34",
+  dangerBg: "#FBE7E2",
+  scrim: "#0D292567",
+  track: "#B8D5C8",
 };
 export const s = StyleSheet.create({
+  serif: { fontFamily: "HearthSerif", fontWeight: "600" },
+  num: { fontVariant: ["tabular-nums"] },
+  numLight: {
+    fontFamily: "sans-serif-light",
+    fontWeight: "300",
+    fontVariant: ["tabular-nums"],
+  },
   grow: { flex: 1 },
   row: { flexDirection: "row", alignItems: "center", gap: 10 },
   between: {
@@ -46,24 +55,36 @@ export const s = StyleSheet.create({
     gap: 10,
   },
   center: { alignItems: "center", justifyContent: "center" },
-  page: { paddingHorizontal: 23, paddingBottom: 36, gap: 18 },
-  label: { fontWeight: "600", color: c.warm, fontSize: 12, letterSpacing: 1.8 },
+  page: { paddingHorizontal: 24, paddingBottom: 36, gap: 18 },
+  label: {
+    fontWeight: "600",
+    color: c.primary,
+    fontSize: 13,
+    letterSpacing: 1,
+  },
   title: {
     fontSize: 30,
-    lineHeight: 42,
+    lineHeight: 44,
     color: c.ink,
-    fontWeight: "700",
-    letterSpacing: 0.6,
+    fontFamily: "HearthSerif",
+    fontWeight: "600",
+    letterSpacing: 1,
   },
-  heading: { fontSize: 18, lineHeight: 26, color: c.ink, fontWeight: "700" },
+  heading: {
+    fontFamily: "HearthSerif",
+    fontSize: 20,
+    lineHeight: 30,
+    color: c.ink,
+    fontWeight: "600",
+  },
   body: { fontSize: 15, lineHeight: 24, color: c.ink },
   note: { fontSize: 13, lineHeight: 21, color: c.soft },
   card: {
-    borderRadius: 22,
-    backgroundColor: c.card,
+    borderRadius: 18,
+    backgroundColor: c.paper,
     borderColor: c.line,
     borderWidth: 1,
-    padding: 17,
+    padding: 16,
     gap: 13,
   },
   rule: { height: StyleSheet.hairlineWidth, backgroundColor: c.line },
@@ -85,6 +106,8 @@ export function Button({
   icon: Icon,
   onPress,
   quiet,
+  danger,
+  iconEnd,
   loading,
   disabled,
   style,
@@ -93,25 +116,34 @@ export function Button({
   icon?: LucideIcon;
   onPress: () => void;
   quiet?: boolean;
+  danger?: boolean;
+  iconEnd?: boolean;
   loading?: boolean;
   disabled?: boolean;
   style?: ViewStyle;
 }) {
-  const color = quiet ? c.ink : c.card;
+  const fill = danger ? c.danger : c.primary;
+  const color = quiet ? fill : c.card;
+  const glyph = Icon && <Icon size={19} color={color} strokeWidth={1.8} />;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
+      accessibilityState={{
+        disabled: Boolean(disabled || loading),
+        busy: Boolean(loading),
+      }}
       disabled={disabled || loading}
       style={({ pressed }) => [
         s.center,
         s.row,
         {
-          backgroundColor: quiet ? c.faint : c.warm,
+          backgroundColor: quiet ? (danger ? c.dangerBg : c.tint) : fill,
           minHeight: 56,
-          paddingHorizontal: 18,
-          borderRadius: 20,
+          paddingVertical: 12,
+          paddingHorizontal: 16,
+          borderRadius: 28,
           opacity: disabled ? 0.5 : pressed ? 0.82 : 1,
         },
         style,
@@ -121,17 +153,20 @@ export function Button({
         <ActivityIndicator color={color} />
       ) : (
         <>
-          {Icon && <Icon size={19} color={color} />}
+          {!iconEnd && glyph}
           <Text
             style={{
               fontSize: 16,
               fontWeight: "700",
               color,
               letterSpacing: 0.5,
+              flexShrink: 1,
+              textAlign: "center",
             }}
           >
             {label}
           </Text>
+          {iconEnd && glyph}
         </>
       )}
     </Pressable>
@@ -157,12 +192,10 @@ export function IconButton({
       style={({ pressed }) => [
         s.center,
         {
-          width: 42,
-          height: 42,
-          borderRadius: 21,
-          backgroundColor: pressed ? c.faint : c.card,
-          borderWidth: 1,
-          borderColor: c.line,
+          width: 44,
+          height: 44,
+          borderRadius: 22,
+          backgroundColor: pressed ? c.tint : "transparent",
         },
       ]}
     >
@@ -182,19 +215,19 @@ export function Top({
   compactTitle?: boolean;
 }) {
   return (
-    <View style={[s.between, { paddingHorizontal: 20, paddingVertical: 11 }]}>
+    <View style={[s.between, { paddingHorizontal: 12, paddingVertical: 6 }]}>
       <IconButton label="返回" icon={ChevronLeft} onPress={onBack} />
       <Text
         numberOfLines={compactTitle ? 1 : undefined}
         style={[
           s.body,
           s.bold,
-          compactTitle && { flexShrink: 1, fontSize: 17 },
+          { flex: 1, textAlign: "center", fontSize: compactTitle ? 16 : 17 },
         ]}
       >
         {title}
       </Text>
-      {right ?? <View style={{ width: 42 }} />}
+      {right ?? <View style={{ width: 44 }} />}
     </View>
   );
 }
@@ -205,11 +238,13 @@ export function Avatar({
   photoId = member?.photoId,
   spaceId,
   preview,
+  tone,
 }: {
   member?: Member;
   photoId?: string | null;
   spaceId?: string;
   preview?: string | null;
+  tone?: "mint" | "sun" | "sky";
   size?: number;
   label?: string;
 }) {
@@ -240,6 +275,18 @@ export function Avatar({
         fadeDuration={0}
       />
     );
+  const backgroundColor =
+    member?.color ||
+    (tone === "sun" ? c.cream : tone === "sky" ? c.sky : c.tint);
+  const color = backgroundColor.toUpperCase();
+  const foreground =
+    color === c.tint
+      ? c.primary
+      : color === c.cream
+        ? c.warm
+        : color === c.sky
+          ? "#2E7086"
+          : c.white;
   return (
     <View
       style={[
@@ -248,11 +295,17 @@ export function Avatar({
           width: size,
           height: size,
           borderRadius: size / 2,
-          backgroundColor: member?.color || c.green,
+          backgroundColor,
         },
       ]}
     >
-      <Text style={{ fontSize: size * 0.44, color: c.card, fontWeight: "700" }}>
+      <Text
+        style={{
+          fontSize: size * 0.44,
+          color: foreground,
+          fontWeight: "600",
+        }}
+      >
         {member?.avatar || Array.from(member?.name || label)[0]}
       </Text>
     </View>
@@ -273,10 +326,10 @@ export function Tag({
       accessibilityState={{ selected: !!active }}
       onPress={onPress}
       style={{
-        backgroundColor: active ? c.ink : c.faint,
+        backgroundColor: active ? c.primary : c.faint,
         paddingHorizontal: 15,
         borderRadius: 30,
-        minHeight: 41,
+        minHeight: 42,
         justifyContent: "center",
       }}
     >
@@ -309,150 +362,86 @@ export function QuietLink({
         opacity: pressed ? 0.65 : 1,
       })}
     >
-      <Text style={{ color: c.warm, fontSize: 14, fontWeight: "600" }}>
+      <Text style={{ color: c.primary, fontSize: 14, fontWeight: "600" }}>
         {label}
       </Text>
     </Pressable>
   );
 }
-export function Breath({ children }: { children: React.ReactNode }) {
-  const scale = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    const pulse = (toValue: number) =>
-      Animated.timing(scale, {
-        toValue,
-        duration: 2900,
-        easing: Easing.inOut(Easing.sin),
-        useNativeDriver: true,
-      });
-    const animation = Animated.loop(
-      Animated.sequence([pulse(1.035), pulse(1)]),
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [scale]);
+export function Wordmark({ size = 26 }: { size?: number }) {
   return (
-    <Animated.View style={{ transform: [{ scale }] }}>{children}</Animated.View>
+    <View
+      style={[s.row, { gap: 11 }]}
+      accessible
+      accessibilityLabel="围炉 Hearth"
+    >
+      <Text
+        style={[
+          s.serif,
+          { fontSize: size, color: c.ink, letterSpacing: size * 0.08 },
+        ]}
+      >
+        围炉
+      </Text>
+      <View
+        style={{
+          backgroundColor: c.primary,
+          width: 1,
+          height: size * 0.7,
+          opacity: 0.45,
+          transform: [{ rotate: "19deg" }],
+        }}
+      />
+      <Text
+        style={{
+          fontFamily: "serif",
+          fontStyle: "italic",
+          letterSpacing: -0.65,
+          color: c.primary,
+          fontSize: size * 0.8,
+        }}
+      >
+        Hearth
+      </Text>
+    </View>
   );
 }
+
 export function Fire({ width = 80 }: { width?: number }) {
   return (
-    <Svg viewBox="0 0 100 110" width={width} height={width * 1.1}>
-      <Path
-        fill="#AB3921"
-        d="M51 5C56 28 27 35 32 57Q24 54 22 43C-3 84 29 100 50 100C92 100 98 63 78 40Q81 54 68 58C79 35 61 12 51 5Z"
-      />
-      <Path
-        fill="#EC6735"
-        d="M50 98C28 98 14 76 26 62Q31 72 38 69C31 55 56 41 54 25C68 39 64 53 64 67Q77 65 81 55C90 78 72 99 50 98"
-      />
-      <Path
-        fill="#FFB967"
-        d="M42 96Q23 82 46 60L53 47Q56 57 61 66Q79 88 56 97Z"
-      />
-      <Path fill="#FFF4CF" d="M50 97Q37 94 47 79L53 67Q65 93 50 97Z" />
-      <Path
-        d="M21 103L76 93M78 103L25 93"
-        stroke="#5C3626"
-        strokeWidth={8}
-        strokeLinecap="round"
-      />
-      <Path
-        d="M22 101L41 98M72 92L56 95"
-        stroke="#996343"
-        strokeWidth={2}
-        strokeLinecap="round"
-      />
-    </Svg>
+    <Image
+      accessible={false}
+      source={require("../assets/mark.png")}
+      style={{ width, height: width }}
+      resizeMode="contain"
+      fadeDuration={0}
+    />
   );
 }
-export function Landscape({ height = 215 }: { height?: number }) {
+
+const scenes = {
+  home: () => require("../assets/home.webp"),
+  login: () => require("../assets/login.webp"),
+  ritual: () => require("../assets/ritual.webp"),
+  flower: () => require("../assets/flower.webp"),
+};
+export function Scene({
+  kind,
+  height,
+  width,
+}: {
+  kind: keyof typeof scenes;
+  height: number;
+  width?: number;
+}) {
   return (
-    <View style={{ height, alignItems: "center" }}>
-      <Svg
-        width="100%"
-        height={height}
-        viewBox="0 0 350 216"
-        preserveAspectRatio="xMidYMid meet"
-      >
-        <Defs>
-          <LinearGradient id="dawn" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0" stopColor="#F3D6B5" />
-            <Stop offset=".65" stopColor="#FBEAC9" />
-            <Stop offset="1" stopColor="#FFE7BB" />
-          </LinearGradient>
-        </Defs>
-        <Circle cx="175" cy="111" r="97" fill="url(#dawn)" />
-        <Circle cx="219" cy="61" r="20" fill="#FFFAE6" />
-        <Path
-          d="M13 152L91 92Q102 85 114 94L139 109L157 98L201 117L247 92Q258 84 267 96L337 152Z"
-          fill="#DCC5A6"
-        />
-        <Path
-          d="M12 160Q80 110 123 119T214 123Q269 92 339 160Z"
-          fill="#A5AD8A"
-        />
-        <Path
-          d="M3 156Q43 139 68 134Q124 124 190 161Q238 143 260 136Q304 132 347 156Z"
-          fill="#7D916E"
-        />
-        {[
-          [69, 91, 0.86],
-          [82, 116, 0.5],
-          [102, 116, 0.5],
-          [273, 102, 0.8],
-          [252, 110, 0.73],
-          [298, 112, 0.55],
-        ].map(([x, y, n]) => (
-          <G
-            key={x}
-            transform={"translate(" + x + "," + y + ") scale(" + n + ")"}
-          >
-            <Path
-              d="M0 0L-12 29H-6L-18 48H-7L-23 66H22L8 48H17L6 29H11Z"
-              fill="#536B54"
-            />
-            <Rect x="-2" y="60" width="4" height="12" fill="#536B54" />
-          </G>
-        ))}
-        <Path
-          d="M3 156Q65 145 112 155Q177 136 236 155Q285 145 347 156Q268 178 175 178Q81 178 3 156Z"
-          fill="#ECD5AC"
-        />
-        <Ellipse cx="175" cy="177" rx="88" ry="16" fill="#F3DFBF" />
-        <Ellipse cx="175" cy="181" rx="47" ry="6" fill="#CF9765" />
-        <Path
-          d="M43 175h29m210 0h26M69 186h13m179 1h13m-142 14h44m13 0h11"
-          stroke="#CEAF90"
-          strokeLinecap="round"
-          strokeWidth="2"
-        />
-        <Path
-          d="M110 53q7 0 10 5q3-5 10-5m-1-11q5 0 7 3q3-4 8-4"
-          stroke="#7B6F56"
-          strokeLinecap="round"
-          strokeWidth="2"
-          fill="none"
-        />
-        <Path
-          d="M162 75Q166 66 159 61Q151 52 160 42M176 65Q171 58 177 50"
-          stroke="#FFFBF0"
-          strokeWidth="3"
-          strokeLinecap="round"
-          fill="none"
-        />
-        {[
-          [143, 100],
-          [195, 82],
-          [157, 86],
-          [209, 116],
-        ].map(([x, y]) => (
-          <Circle key={x} cx={x} cy={y} r="2.5" fill="#D96A32" />
-        ))}
-        <G x={130} y={85}>
-          <Fire width={90} />
-        </G>
-      </Svg>
-    </View>
+    <Image
+      accessible={false}
+      source={scenes[kind]()}
+      style={{ width: width ?? "100%", height }}
+      resizeMode={kind === "flower" ? "contain" : "cover"}
+      resizeMethod="resize"
+      fadeDuration={0}
+    />
   );
 }

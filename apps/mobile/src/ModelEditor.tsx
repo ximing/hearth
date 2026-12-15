@@ -8,9 +8,10 @@ import {
   ScrollView,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
-import { Feather, RotateCcw, X } from "lucide-react-native";
+import { CircleCheck, RotateCcw, X } from "lucide-react-native";
 import { api, message, RequestError } from "./api";
 import { useScreenDialog } from "./Dialog";
 import { Button, Top, c, s } from "./ui";
@@ -87,7 +88,7 @@ export function ModelControl({
         <View
           style={[
             s.between,
-            { flexWrap: "wrap", minHeight: 54, paddingVertical: 2 },
+            { flexWrap: "wrap", minHeight: 50, paddingVertical: 2 },
           ]}
         >
           <View style={{ flexGrow: 1, flexShrink: 1 }}>
@@ -102,9 +103,9 @@ export function ModelControl({
                 minWidth: 122,
                 maxWidth: "100%",
                 gap: 0,
-                backgroundColor: c.paper,
+                backgroundColor: c.card,
                 borderWidth: 1,
-                borderColor: error ? c.warm : c.line,
+                borderColor: error ? c.danger : "#CCD6CC",
                 borderRadius: 13,
               },
             ]}
@@ -113,7 +114,8 @@ export function ModelControl({
               style={[
                 s.body,
                 {
-                  minHeight: 46,
+                  minHeight: 44,
+                  fontVariant: ["tabular-nums"],
                   flexGrow: 1,
                   flexShrink: 1,
                   paddingHorizontal: 12,
@@ -169,6 +171,8 @@ export default function ModelEditor({
   save,
   test,
 }: Props) {
+  const { width, height, fontScale } = useWindowDimensions();
+  const compact = height < 590 || fontScale > 1.3;
   const [model, setModel] = useState(initialModel);
   const stored = initialDraft(own(provider.modelOptions, model));
   const [draft, setDraft] = useState<Draft>(() => stored);
@@ -312,40 +316,41 @@ export default function ModelEditor({
       style={[s.grow, { backgroundColor: c.paper }]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
-      <Top title="模型参数" onBack={() => leave(back)} />
+      <Top title="模型参数与协议" onBack={() => leave(back)} />
       <ScrollView
         ref={scroll}
         keyboardShouldPersistTaps="handled"
         style={s.grow}
         contentContainerStyle={[
           s.page,
-          { paddingTop: 6, paddingBottom: 28, gap: 14 },
+          { paddingTop: 10, paddingBottom: 22, gap: 8 },
         ]}
       >
-        <View style={[s.row, { paddingVertical: 3 }]}>
-          <View
+        <View style={[s.between, { flexWrap: "wrap", rowGap: 4 }]}>
+          <Text
+            accessibilityRole="header"
             style={[
-              s.center,
-              {
-                backgroundColor: c.leaf,
-                width: 42,
-                height: 42,
-                borderRadius: 15,
-              },
+              s.title,
+              { maxWidth: "100%", fontSize: width < 365 ? 26 : 30 },
             ]}
           >
-            <Feather color={c.green} size={20} />
-          </View>
-          <View style={s.grow}>
-            <Text style={s.heading}>{provider.label}</Text>
-            <Text style={s.note}>
+            {provider.label}
+          </Text>
+          <View style={[s.row, { gap: 5 }]}>
+            {model === current && <CircleCheck color={c.primary} size={16} />}
+            <Text
+              style={[
+                s.note,
+                { color: model === current ? c.primary : c.soft },
+              ]}
+            >
               {model === current
                 ? "正在用于总结"
                 : "调整参数不会切换当前总结模型"}
             </Text>
           </View>
         </View>
-        <View style={[s.card, { gap: 4, paddingVertical: 10 }]}>
+        <View style={{ borderBottomWidth: 1, borderColor: c.line }}>
           {active ? (
             <ModelChoice
               title="模型"
@@ -361,7 +366,12 @@ export default function ModelEditor({
           ) : (
             <View style={[s.between, { minHeight: 50 }]}>
               <Text style={[s.body, s.bold]}>模型</Text>
-              <Text style={[s.body, { flexShrink: 1, textAlign: "right" }]}>
+              <Text
+                style={[
+                  s.body,
+                  { color: c.primary, flexShrink: 1, textAlign: "right" },
+                ]}
+              >
                 {model}
               </Text>
             </View>
@@ -398,7 +408,7 @@ export default function ModelEditor({
           <ActivityIndicator accessibilityLabel="读取模型参数" color={c.warm} />
         ) : (
           <>
-            <View style={[s.between, { flexWrap: "wrap" }]}>
+            <View style={[s.between, { flexWrap: "wrap", paddingTop: 4 }]}>
               <Text style={s.heading}>生成设置</Text>
               <Pressable
                 accessibilityRole="button"
@@ -407,12 +417,12 @@ export default function ModelEditor({
                 style={[s.row, { minHeight: 44, gap: 5 }]}
                 onPress={reset}
               >
-                {customized && <RotateCcw color={c.warm} size={15} />}
+                {customized && <RotateCcw color={c.primary} size={15} />}
                 <Text
                   style={[
                     s.note,
                     s.bold,
-                    { color: customized ? c.warm : c.soft },
+                    { color: customized ? c.primary : c.soft },
                   ]}
                 >
                   {customized ? "恢复默认" : "使用默认值"}
@@ -427,7 +437,7 @@ export default function ModelEditor({
                 {result.errors.get("protocol")}
               </Text>
             )}
-            <View style={[s.card, { gap: 0, paddingVertical: 7 }]}>
+            <View style={{ gap: 0 }}>
               {!fields.length && (
                 <Text style={[s.note, { paddingVertical: 13 }]}>
                   此模型没有可调参数。
@@ -463,24 +473,28 @@ export default function ModelEditor({
       </ScrollView>
       <View
         style={{
-          paddingHorizontal: 23,
-          paddingTop: 10,
-          paddingBottom: 14,
+          paddingHorizontal: 24,
+          paddingTop: compact ? 4 : 10,
+          paddingBottom: compact ? 6 : 14,
           borderTopWidth: 1,
           borderColor: c.line,
-          gap: 8,
+          gap: compact ? 2 : 8,
         }}
       >
         {dirty && (
           <View style={[s.between, { flexWrap: "wrap" }]}>
-            <Text style={[s.note, s.grow]}>保存后可测试此模型</Text>
+            <Text style={[s.note, s.grow]}>
+              {compact ? "保存后可测试" : "保存后可测试此模型"}
+            </Text>
             <Pressable
               accessibilityRole="button"
               style={[s.center, { minHeight: 42 }]}
               disabled={busy}
               onPress={() => setDraft(stored)}
             >
-              <Text style={[s.note, s.bold, { color: c.warm }]}>撤销修改</Text>
+              <Text style={[s.note, s.bold, { color: c.primary }]}>
+                撤销修改
+              </Text>
             </Pressable>
           </View>
         )}

@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
-  Pressable,
   ScrollView,
   Text,
   View,
@@ -13,13 +12,13 @@ import {
   Headphones,
   LockKeyhole,
   Pause,
-  Play,
   Trash2,
 } from "lucide-react-native";
 import { recorder } from "../modules/hearth-recorder";
 import { api, assertOwner } from "./api";
 import { useScreenDialog } from "./Dialog";
-import { clock, savedDuration, when, type Local } from "./model";
+import { Playback, RecordingTitle } from "./Playback";
+import { savedDuration, when, type Local } from "./model";
 import { recordingError, remove, type Transfer } from "./outbox";
 import { audience, recoveryScope, type Space } from "./sharing";
 import { Button, IconButton, QuietLink, Top, c, s } from "./ui";
@@ -72,7 +71,6 @@ export function LocalReview({
   } | null>(null);
   const [position, setPosition] = useState(0);
   const [error, setError] = useState("");
-  const progressWidth = useRef(1);
   const playId = useRef(0);
   const alive = useRef(true);
   const halt = () => {
@@ -210,7 +208,7 @@ export function LocalReview({
       <View style={s.grow}>
         <Top title="等待删除" onBack={back} />
         <View style={s.page}>
-          <Text style={s.heading}>已经记录删除请求</Text>
+          <Text style={[s.heading, s.serif]}>已经记录删除请求</Text>
           <Text style={s.body}>
             不会再上传这次录音。联网后将继续删除本机和云端副本。
           </Text>
@@ -227,17 +225,17 @@ export function LocalReview({
         onBack={back}
         right={
           !busy && !acting && !deleting ? (
-            <IconButton icon={Trash2} label="删除录音" onPress={discard} />
+            <IconButton
+              icon={Trash2}
+              color={c.danger}
+              label="删除录音"
+              onPress={discard}
+            />
           ) : undefined
         }
       />
       <ScrollView contentContainerStyle={s.page}>
-        <View style={{ gap: 6 }}>
-          <Text style={[s.heading, { fontSize: 22, lineHeight: 31 }]}>
-            {row.title}
-          </Text>
-          <Text style={s.note}>{when(row.startedAt)}</Text>
-        </View>
+        <RecordingTitle title={row.title} startedAt={row.startedAt} />
         <View
           style={[
             s.card,
@@ -274,8 +272,8 @@ export function LocalReview({
         {!!durationMs &&
           !deleting &&
           (gap ? (
-            <View style={s.card}>
-              <Text style={s.heading}>分段回听</Text>
+            <View style={{ gap: 14 }}>
+              <Text style={[s.heading, s.serif]}>分段回听</Text>
               {Array.from({ length: parts }, (_, part) => (
                 <Button
                   key={part}
@@ -294,79 +292,17 @@ export function LocalReview({
               ))}
             </View>
           ) : (
-            <View
-              style={[
-                s.row,
-                { padding: 16, borderRadius: 21, backgroundColor: c.ink },
-              ]}
-            >
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={preview ? "暂停回听" : "回听本机原声"}
-                style={[
-                  s.center,
-                  {
-                    width: 46,
-                    height: 46,
-                    borderRadius: 23,
-                    backgroundColor: c.light,
-                  },
-                ]}
-                onPress={() => (preview ? void halt() : void play(0, position))}
-              >
-                {preview ? (
-                  <Pause size={16} color={c.warm} fill={c.warm} />
-                ) : (
-                  <Play size={16} color={c.warm} fill={c.warm} />
-                )}
-              </Pressable>
-              <View style={s.grow}>
-                <View style={s.between}>
-                  <Text style={[s.time, { color: c.paper }]}>
-                    {clock(position / 1000)}
-                  </Text>
-                  <Text style={[s.time, { color: c.paper }]}>
-                    {clock(durationMs / 1000)}
-                  </Text>
-                </View>
-                <Pressable
-                  style={{ paddingVertical: 11 }}
-                  onLayout={(e) =>
-                    (progressWidth.current = e.nativeEvent.layout.width)
-                  }
-                  onPress={(e) =>
-                    void play(
-                      0,
-                      (durationMs * e.nativeEvent.locationX) /
-                        progressWidth.current,
-                    )
-                  }
-                >
-                  <View
-                    pointerEvents="none"
-                    style={{
-                      height: 4,
-                      borderRadius: 5,
-                      backgroundColor: "#6A5B50",
-                    }}
-                  >
-                    <View
-                      style={{
-                        height: 4,
-                        borderRadius: 5,
-                        backgroundColor: "#FFA877",
-                        width: ((100 * position) / durationMs +
-                          "%") as `${number}%`,
-                      }}
-                    />
-                  </View>
-                </Pressable>
-              </View>
-            </View>
+            <Playback
+              position={position / 1000}
+              duration={durationMs / 1000}
+              playing={!!preview}
+              toggle={() => (preview ? void halt() : void play(0, position))}
+              seek={(seconds) => void play(0, seconds * 1000)}
+            />
           ))}
         {!!error && <Text style={[s.body, { color: c.warm }]}>{error}</Text>}
         {!gap && !!durationMs && (
-          <View style={s.card}>
+          <View style={{ gap: 14 }}>
             <View style={s.row}>
               {busy ? (
                 <ActivityIndicator color={c.green} />
@@ -379,7 +315,7 @@ export function LocalReview({
             </View>
             {transfer?.stage === "export" && (
               <View
-                style={{ height: 5, borderRadius: 5, backgroundColor: c.faint }}
+                style={{ height: 5, borderRadius: 5, backgroundColor: c.track }}
               >
                 <View
                   style={{

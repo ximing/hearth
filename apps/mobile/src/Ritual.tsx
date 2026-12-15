@@ -5,6 +5,7 @@ import {
   Linking,
   Pressable,
   ScrollView,
+  StyleSheet,
   Text,
   TextInput,
   Vibration,
@@ -26,18 +27,28 @@ import {
   Bell,
   BellOff,
   Check,
-  ChevronRight,
-  CircleCheck,
-  CirclePause,
-  CirclePlay,
+  ArrowRight,
+  HardDrive,
+  MicOff,
+  Pause,
+  Pencil,
+  Play,
+  UsersRound,
+  Wind,
   LockKeyhole,
   Mic,
   Plus,
   Square,
   Timer,
 } from "lucide-react-native";
-import Svg, { Circle } from "react-native-svg";
-import { Avatar, Breath, Button, Fire, QuietLink, Top, c, s } from "./ui";
+import Svg, {
+  Circle,
+  Path,
+  Defs,
+  LinearGradient,
+  Stop,
+} from "react-native-svg";
+import { Avatar, Button, Scene, QuietLink, Top, c, s } from "./ui";
 import {
   clock,
   destinations,
@@ -54,6 +65,7 @@ import { SpaceSwitch, type Spaces } from "./Space";
 import { audience, matchingSpace, type Space, snapshot } from "./sharing";
 import { journal, persist, recordingError } from "./outbox";
 import { useReminder } from "./useReminder";
+import { countdownNotice, meterPath } from "./recordingView";
 import { RECORDING_LIMIT_MS } from "./reminder";
 
 export function Setup({
@@ -72,9 +84,12 @@ export function Setup({
   members: Member[];
   services: Services | null;
   back: () => void;
-  begin: (draft: Draft, auto: boolean) => void;
+  begin: (draft: Draft, auto: boolean) => boolean;
   family: (topic: string, selected: string[]) => void;
 }) {
+  const { width, height, fontScale } = useWindowDimensions();
+  const compact = height < 735 || fontScale > 1.2;
+  const input = useRef<TextInput>(null);
   const [selected, setSelected] = useState<string[]>(initial?.memberIds ?? []);
   const [topic, setTopic] = useState(initial?.title ?? "");
   const openFamily = () => {
@@ -131,7 +146,7 @@ export function Setup({
         .then((r) => r.granted)
         .catch(() => false));
     if (!alive.current) return;
-    begin(
+    const started = begin(
       {
         ...visibleTo,
         title: topic.trim() || "围炉时光",
@@ -140,29 +155,82 @@ export function Setup({
       },
       allowed,
     );
+    if (!started) {
+      locked.current = false;
+      setBusy(false);
+    }
   };
   return (
     <View style={s.grow}>
       <Top title="准备围炉" onBack={back} />
       <ScrollView
-        contentContainerStyle={[s.page, { paddingTop: 14 }]}
+        contentContainerStyle={[
+          s.page,
+          {
+            flexGrow: 1,
+            paddingTop: compact ? 4 : 8,
+            paddingBottom: 18,
+            gap: 0,
+          },
+        ]}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={s.title}>今天，想聊些什么？</Text>
-        <TextInput
-          editable={!busy}
-          maxLength={64}
-          value={topic}
-          onChangeText={setTopic}
-          placeholder="写下话题，或留到开口时再说"
-          placeholderTextColor={c.soft}
-          style={s.input}
-        />
-        <View style={[s.between, { marginTop: 5 }]}>
-          <Text style={s.heading}>在场的家人</Text>
+        <View style={[s.between, { gap: 4, minHeight: 40 }]}>
+          <Text
+            accessibilityRole="header"
+            style={[
+              s.title,
+              {
+                fontSize: compact ? 24 : 26,
+                lineHeight: 38,
+                letterSpacing: 0.5,
+                flexShrink: 1,
+              },
+            ]}
+          >
+            今天，想聊些什么？
+          </Text>
+          {width >= 370 && fontScale <= 1.05 && (
+            <Scene kind="flower" height={48} width={84} />
+          )}
+        </View>
+        <View style={[s.row, { borderBottomWidth: 1, borderColor: c.track }]}>
+          <TextInput
+            ref={input}
+            editable={!busy}
+            maxLength={64}
+            value={topic}
+            onChangeText={setTopic}
+            accessibilityLabel="话题，可留空"
+            placeholder="写下话题，或留到开口时再说"
+            placeholderTextColor={c.placeholder}
+            style={[s.input, s.grow, { borderBottomWidth: 0, minHeight: 48 }]}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="编辑话题"
+            disabled={busy}
+            onPress={() => input.current?.focus()}
+            style={[s.center, { width: 44, height: 44, marginRight: -10 }]}
+          >
+            <Pencil size={17} color={c.primary} strokeWidth={1.7} />
+          </Pressable>
+        </View>
+        <View
+          style={[
+            s.between,
+            { marginTop: compact ? 10 : 16, marginBottom: 8, flexWrap: "wrap" },
+          ]}
+        >
+          <Text
+            accessibilityRole="header"
+            style={[s.heading, { fontSize: 19 }]}
+          >
+            在场的家人
+          </Text>
           <QuietLink label="管理成员" onPress={openFamily} />
         </View>
-        <View style={{ flexDirection: "row", gap: 10, flexWrap: "wrap" }}>
+        <View style={{ flexDirection: "row", gap: 12, flexWrap: "wrap" }}>
           {members.map((m) => {
             const yes = selected.includes(m.id);
             return (
@@ -171,22 +239,35 @@ export function Setup({
                 key={m.id}
                 onPress={() => toggle(m.id)}
                 accessibilityRole="checkbox"
-                accessibilityState={{ checked: yes }}
-                style={[
+                accessibilityLabel={m.name}
+                accessibilityState={{ checked: yes, disabled: busy }}
+                style={({ pressed }) => [
                   s.row,
                   {
-                    backgroundColor: yes ? c.leaf : c.card,
-                    borderRadius: 22,
+                    maxWidth: "100%",
+                    minHeight: 46,
+                    gap: 9,
+                    opacity: pressed ? 0.6 : 1,
+                    borderRadius: 24,
                     borderWidth: 1,
-                    borderColor: yes ? c.green : c.line,
-                    padding: 6,
-                    paddingRight: 14,
+                    borderColor: yes ? c.track : c.line,
+                    backgroundColor: yes ? c.paper : c.white,
+                    paddingVertical: 5,
+                    paddingLeft: 6,
+                    paddingRight: 13,
                   },
                 ]}
               >
                 <Avatar member={m} />
-                <Text style={s.body}>{m.name}</Text>
-                {yes && <Check size={15} color={c.green} />}
+                <Text
+                  style={[
+                    s.body,
+                    { flexShrink: 1, fontWeight: yes ? "600" : "400" },
+                  ]}
+                >
+                  {m.name}
+                </Text>
+                {yes && <Check size={17} color={c.primary} strokeWidth={2.3} />}
               </Pressable>
             );
           })}
@@ -194,61 +275,194 @@ export function Setup({
             <Button onPress={openFamily} icon={Plus} label="添加家人" quiet />
           )}
         </View>
-        <Text style={s.note}>可以稍后试听发言，再关联到具体成员。</Text>
-        <SpaceSwitch
-          spaces={spaces}
-          disabled={busy}
-          manage={() => manageSpace(topic, selected)}
-        />
-        <View style={s.card}>
+        <Text style={[s.note, { marginTop: 8 }]}>
+          也可以稍后回听，再标记是谁说的。
+        </Text>
+        <View style={{ marginVertical: compact ? 11 : 17 }}>
+          <SpaceSwitch
+            spaces={spaces}
+            disabled={busy}
+            manage={() => manageSpace(topic, selected)}
+          />
+        </View>
+        <View
+          style={{
+            borderTopWidth: 1,
+            borderColor: c.line,
+            paddingTop: compact ? 12 : 17,
+            gap: 8,
+          }}
+        >
           <View style={s.row}>
-            <LockKeyhole size={18} color={c.green} />
-            <Text style={[s.body, s.bold]}>开始前，先征得每个人同意</Text>
+            <LockKeyhole size={18} color={c.primary} strokeWidth={1.7} />
+            <Text
+              accessibilityRole="header"
+              style={[s.heading, s.grow, { fontSize: 18, lineHeight: 26 }]}
+            >
+              录音前，先征得每个人同意
+            </Text>
           </View>
-          <Text style={[s.body, s.bold, { color: space ? c.green : c.ink }]}>
+          <Text style={[styles.copy, { color: c.ink }]}>
             {audience(visibleTo)}
           </Text>
-          <Text style={s.note}>{destinations(services)}</Text>
-          <Text style={s.note}>
-            录音每满 10 分钟会轻声提醒，外放可能录入原声，可在录音页关闭。
+          <Text style={styles.copy}>{destinations(services)}</Text>
+          <Text style={styles.copy}>
+            可在录音页开关每 10 分钟的提示音。外放时，提示音可能被录入。
           </Text>
           <Pressable
             disabled={busy}
             accessibilityRole="checkbox"
-            accessibilityState={{ checked: consent }}
+            accessibilityState={{ checked: consent, disabled: busy }}
             onPress={() => approve(consent ? undefined : version)}
-            style={[s.row, { paddingVertical: 6 }]}
+            style={[
+              s.row,
+              {
+                paddingVertical: 7,
+                minHeight: 48,
+                alignItems: "flex-start",
+                gap: 12,
+              },
+            ]}
           >
-            {consent ? (
-              <CircleCheck size={25} color={c.green} />
-            ) : (
-              <View
-                style={{
-                  width: 24,
-                  height: 24,
-                  borderRadius: 12,
-                  borderColor: c.soft,
+            <View
+              style={[
+                s.center,
+                {
+                  width: 22,
+                  height: 22,
+                  borderRadius: 6,
+                  borderColor: c.primary,
                   borderWidth: 1.5,
-                }}
-              />
-            )}
-            <Text style={[s.body, s.grow]}>
-              大家已同意上述处理方式，提醒音结束后自动开始录音。
+                  backgroundColor: consent ? c.primary : c.white,
+                  marginTop: 1,
+                },
+              ]}
+            >
+              {consent && <Check color={c.white} size={16} strokeWidth={2.5} />}
+            </View>
+            <Text style={[s.body, s.grow, { fontWeight: "500" }]}>
+              大家已同意上述处理方式，静心提醒音结束后自动开始录音。
             </Text>
           </Pressable>
         </View>
-        <Button
-          onPress={start}
-          loading={busy}
-          icon={Timer}
-          label="开始 10 分钟思考"
-        />
-        <Text style={[s.note, { textAlign: "center" }]}>
-          {consent
-            ? "请保持应用在前台，思考时不录音。"
-            : "未勾选时只提醒，等大家同意后再录音。"}
-        </Text>
+        <View
+          style={{ marginTop: "auto", paddingTop: compact ? 12 : 20, gap: 10 }}
+        >
+          <Button
+            onPress={start}
+            loading={busy}
+            icon={Timer}
+            label="开始 10 分钟思考"
+          />
+          <Text style={[s.note, { textAlign: "center" }]}>
+            {consent
+              ? "请保持应用在前台，思考时不录音。"
+              : "未勾选时只提醒，等大家同意后再录音。"}
+          </Text>
+        </View>
       </ScrollView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  copy: { color: c.soft, fontSize: 14, lineHeight: 22 },
+  centered: { textAlign: "center" },
+});
+
+function LakeTimer({ size, remaining }: { size: number; remaining: number }) {
+  const theta = Math.PI * ((2 * remaining) / 600 - 0.5);
+  const picture = Math.round((size * 233) / 270);
+  const circumference = 2 * Math.PI * 127;
+  return (
+    <View style={[s.center, { width: size, height: size }]}>
+      <View
+        style={{
+          width: picture,
+          height: picture,
+          borderRadius: picture / 2,
+          overflow: "hidden",
+          backgroundColor: c.sky,
+        }}
+      >
+        <Scene kind="ritual" height={picture} />
+      </View>
+      <Svg
+        width={size}
+        height={size}
+        style={{ position: "absolute" }}
+        viewBox="0 0 270 270"
+      >
+        <Circle
+          cx="135"
+          cy="135"
+          r="127"
+          fill="none"
+          stroke={c.line}
+          strokeWidth="3"
+        />
+        {remaining > 0 && (
+          <>
+            <Circle
+              cx="135"
+              cy="135"
+              r="127"
+              fill="none"
+              stroke={c.primary}
+              strokeWidth="3.5"
+              strokeLinecap="round"
+              strokeDasharray={[
+                (circumference * remaining) / 600,
+                circumference,
+              ]}
+              rotation="-90"
+              origin="135,135"
+            />
+            <Circle
+              cx={135 + 127 * Math.cos(theta)}
+              cy={135 + 127 * Math.sin(theta)}
+              r="7.5"
+              fill={c.apricot}
+              stroke={c.paper}
+              strokeWidth="3"
+            />
+          </>
+        )}
+      </Svg>
+    </View>
+  );
+}
+
+const samples = 75;
+function Waveform({
+  levels,
+  muted,
+  height,
+}: {
+  levels: number[];
+  muted: boolean;
+  height: number;
+}) {
+  const path = meterPath(levels);
+  return (
+    <View style={{ height, width: "100%", maxWidth: 400 }}>
+      <Svg width="100%" height={height} viewBox="0 0 338 106">
+        <Defs>
+          <LinearGradient id="signal" x1="0%" x2="100%" y1="0%" y2="0%">
+            <Stop offset="0%" stopColor={c.primary} stopOpacity={0.3} />
+            <Stop offset="40%" stopColor={c.primary} />
+            <Stop offset="68%" stopColor={c.primary} />
+            <Stop offset="100%" stopColor={c.blue} stopOpacity={0.7} />
+          </LinearGradient>
+        </Defs>
+        <Path
+          d={path}
+          stroke={muted ? c.track : "url(#signal)"}
+          strokeLinecap="round"
+          strokeWidth="2.8"
+          fill="none"
+        />
+      </Svg>
     </View>
   );
 }
@@ -323,9 +537,7 @@ function RitualBody({
     phase.current = next;
     setStage(next);
   }
-  const [warning, setWarning] = useState(
-    auto ? "提醒音结束后将自动录音。" : "时间到后，请大家确认再开始录音。",
-  );
+  const [warning, setWarning] = useState(() => countdownNotice(auto));
   const canAuto = useRef(auto);
   const mounted = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -338,8 +550,18 @@ function RitualBody({
     });
     return () => sub.remove();
   }, [legacy]);
-  const [levels, setLevels] = useState<number[]>(Array(39).fill(0));
-  const size = Math.min(294, useWindowDimensions().width - 80);
+  const [levels, setLevels] = useState<number[]>(Array(samples).fill(0));
+  const { width, height, fontScale } = useWindowDimensions();
+  const compact = height < 735 || fontScale > 1.2;
+  const tight = height / fontScale < 565;
+  const size = Math.max(
+    68,
+    Math.min(
+      270,
+      width - 84,
+      height * (tight ? 0.125 : compact ? 0.235 : 0.32),
+    ),
+  );
 
   function updateTime(ms: number, savedMs = 0) {
     lastMs.current = ms;
@@ -652,10 +874,17 @@ function RitualBody({
       return;
     }
     if (["recording", "paused"].includes(phase.current)) {
-      prompt("结束这次对话？", "已录内容会保存在本机。", [
-        { text: "继续", style: "cancel" },
-        { text: "结束并保存", onPress: () => void finish() },
-      ]);
+      prompt(
+        "结束这次对话？",
+        "原声先保存在本机，随后上传处理。" + audience(draft),
+        [
+          {
+            text: phase.current === "paused" ? "保持暂停" : "继续录音",
+            style: "cancel",
+          },
+          { text: "结束并保存", onPress: () => void finish() },
+        ],
+      );
     } else if (phase.current === "waiting") {
       prompt("取消思考计时？", "取消后不会提醒或录音。", [
         { text: "继续思考", style: "cancel" },
@@ -737,257 +966,370 @@ function RitualBody({
   const capture = ["recording", "paused", "saving"].includes(stage);
   const waiting = stage === "waiting";
   const paused = stage === "paused";
+  const saving = stage === "saving";
+  const muted = paused || saving;
+  const ready = stage === "ready";
+  const label = paused
+    ? "已暂停"
+    : saving
+      ? "正在保存"
+      : reminder.minutes
+        ? "已聊 " + reminder.minutes + " 分钟"
+        : "正在录音";
+  const SpaceIcon = draft.spaceId ? UsersRound : LockKeyhole;
+  const bellDisabled = saving || reminder.sound === null;
+  const stackActions = (width - 48) / fontScale < 193;
+  const showActionIcons = stackActions || (width - 48) / fontScale >= 265;
   return (
     <ScrollView
+      key={capture ? "record" : "ritual"}
       contentContainerStyle={[
         s.page,
         {
           flexGrow: 1,
-          justifyContent: "space-between",
-          paddingTop: 24,
+          paddingTop: compact ? 12 : 20,
+          paddingBottom: compact ? 14 : capture ? 34 : 16,
           alignItems: "center",
+          gap: 0,
         },
       ]}
     >
-      <View style={s.center}>
-        <Text style={s.label}>
-          {capture ? "围炉  /  交谈" : "围炉  /  静心"}
+      <View style={[s.row, s.center, { gap: 8 }]}>
+        {capture ? (
+          <Mic size={19} color={c.primary} strokeWidth={1.7} />
+        ) : (
+          <Wind size={19} color={c.primary} strokeWidth={1.7} />
+        )}
+        <Text
+          style={[
+            s.label,
+            { fontSize: 14, lineHeight: 24, letterSpacing: 0.8 },
+          ]}
+        >
+          {capture ? "围炉交谈" : "静心时刻"}
         </Text>
-        <Text style={[s.heading, { marginTop: 10 }]} numberOfLines={2}>
-          {draft.title}
-        </Text>
-        <Text style={s.note} numberOfLines={2}>
+      </View>
+      <Text
+        accessibilityRole="header"
+        style={[
+          s.title,
+          styles.centered,
+          {
+            fontSize: compact ? 23 : 27,
+            lineHeight: compact ? 32 : 39,
+            letterSpacing: 0.8,
+            marginTop: compact ? 8 : 17,
+          },
+        ]}
+        numberOfLines={2}
+      >
+        {draft.title}
+      </Text>
+      <View style={[s.row, s.center, { gap: 7, marginTop: 7 }]}>
+        <SpaceIcon size={15} color={c.soft} strokeWidth={1.7} />
+        <Text style={[s.note, styles.centered, { flexShrink: 1 }]}>
           {draft.spaceId
-            ? "共同空间 · " + draft.spaceName
+            ? [
+                draft.spaceName || "共同空间",
+                draft.partnerName
+                  ? "与" + draft.partnerName + "共享"
+                  : "日后加入的人可见",
+              ].join(" · ")
             : "个人空间 · 仅自己可见"}
         </Text>
       </View>
       {capture ? (
-        <View style={[s.center, { width: "100%", gap: 16 }]}>
+        <>
           <View
             style={[
               s.row,
               {
-                borderRadius: 20,
-                paddingHorizontal: 14,
-                paddingVertical: 7,
-                backgroundColor: paused ? c.faint : c.light,
+                gap: 11,
+                marginTop: tight
+                  ? 12
+                  : compact
+                    ? 25
+                    : Math.min(73, height * 0.08),
               },
             ]}
           >
             <View
-              style={{
-                width: 9,
-                height: 9,
-                borderRadius: 5,
-                backgroundColor: paused ? c.soft : c.warm,
-              }}
-            />
-            <Text style={[s.body, { color: paused ? c.soft : c.warm }]}>
-              {paused
-                ? "已暂停"
-                : stage === "saving"
-                  ? "保存中"
-                  : reminder.minutes
-                    ? "已聊 " + reminder.minutes + " 分钟"
-                    : "正在录音"}
+              style={[
+                s.center,
+                {
+                  width: 17,
+                  height: 17,
+                  borderRadius: 9,
+                  backgroundColor: muted ? c.sky : c.cream,
+                },
+              ]}
+            >
+              <View
+                style={{
+                  width: 9,
+                  height: 9,
+                  borderRadius: 5,
+                  backgroundColor: muted ? c.blue : c.warm,
+                }}
+              />
+            </View>
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[
+                s.body,
+                { color: muted ? c.blue : c.warm, fontWeight: "500" },
+              ]}
+            >
+              {label}
             </Text>
           </View>
-          <Text style={[s.time, { fontSize: 63, letterSpacing: 1 }]}>
+          <Text
+            accessibilityRole="timer"
+            style={[
+              s.numLight,
+              styles.centered,
+              {
+                fontSize: Math.min(77, width * (tight ? 0.16 : 0.198)),
+                color: c.ink,
+                marginTop: compact ? 5 : 12,
+                width: "100%",
+                letterSpacing: -1.6,
+              },
+            ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            maxFontSizeMultiplier={1.25}
+          >
             {clock(duration / 1000)}
           </Text>
           {!legacy && (
-            <Text
-              style={[
-                s.note,
-                { color: c.green, fontVariant: ["tabular-nums"] },
-              ]}
-            >
-              本机已保存至 {clock(saved / 1000)}
-            </Text>
+            <View style={[s.row, { gap: 6, marginTop: 4 }]}>
+              <HardDrive size={16} color={c.primary} strokeWidth={1.7} />
+              <Text style={[s.note, s.num, { flexShrink: 1 }]}>
+                本机已保存至 {clock(saved / 1000)}
+              </Text>
+            </View>
           )}
           <View
-            style={[s.row, s.center, { gap: 4, height: 78, width: "100%" }]}
+            style={[
+              s.center,
+              {
+                width: "100%",
+                marginTop: tight ? 11 : compact ? 22 : 40,
+                marginBottom: tight ? 5 : compact ? 18 : 42,
+              },
+            ]}
           >
-            {levels.map((n, i) => (
-              <View
-                key={i}
-                style={{
-                  height: 4 + 72 * n,
-                  width: 3,
-                  borderRadius: 2,
-                  backgroundColor: paused ? c.line : c.warm,
-                  opacity: 0.25 + (0.75 * i) / 39,
-                }}
-              />
-            ))}
+            <Waveform
+              levels={levels}
+              muted={muted}
+              height={tight ? 58 : compact ? 76 : 106}
+            />
           </View>
           <Pressable
             accessibilityRole="switch"
             accessibilityLabel="录音每 10 分钟提示音"
-            accessibilityState={{ checked: !!reminder.sound }}
-            disabled={stage === "saving" || reminder.sound === null}
+            accessibilityState={{
+              checked: !!reminder.sound,
+              disabled: bellDisabled,
+            }}
+            disabled={bellDisabled}
             onPress={reminder.toggle}
-            hitSlop={5}
             style={({ pressed }) => [
               s.row,
               {
-                gap: 6,
-                minHeight: 36,
-                borderRadius: 18,
-                paddingHorizontal: 14,
-                backgroundColor: reminder.sound ? c.leaf : c.faint,
-                opacity: pressed ? 0.68 : 1,
+                gap: 8,
+                minHeight: 48,
+                opacity: pressed || bellDisabled ? 0.6 : 1,
               },
             ]}
           >
             {reminder.sound ? (
-              <Bell size={15} color={c.green} />
+              <Bell size={18} color={c.primary} strokeWidth={1.7} />
             ) : (
-              <BellOff size={15} color={c.soft} />
+              <BellOff size={18} color={c.soft} strokeWidth={1.7} />
             )}
-            <Text
-              style={[s.note, { color: reminder.sound ? c.green : c.soft }]}
-            >
-              每 10 分钟提示音 ·{" "}
-              {reminder.sound === null ? "…" : reminder.sound ? "开" : "关"}
+            <Text style={[s.body, { fontSize: 14, flexShrink: 1 }]}>
+              每 10 分钟提示音
             </Text>
+            <View
+              style={{
+                width: 40,
+                height: 24,
+                borderRadius: 12,
+                marginLeft: 5,
+                padding: 3,
+                alignItems: reminder.sound ? "flex-end" : "flex-start",
+                backgroundColor: reminder.sound ? c.primary : c.soft,
+              }}
+            >
+              <View
+                style={{
+                  width: 18,
+                  height: 18,
+                  borderRadius: 9,
+                  backgroundColor: c.white,
+                }}
+              />
+            </View>
           </Pressable>
-        </View>
+        </>
       ) : (
-        <View style={[s.center, { width: size, height: size }]}>
-          <Svg
-            width={size}
-            height={size}
-            style={{ position: "absolute" }}
-            viewBox="0 0 280 280"
+        <>
+          <View
+            style={{
+              marginTop: tight ? 12 : compact || ready ? 16 : 28,
+              marginBottom: tight ? 4 : compact ? 7 : 14,
+            }}
           >
-            <Circle
-              cx="140"
-              cy="140"
-              r="129"
-              fill="#F7EFDF"
-              stroke={c.line}
-              strokeWidth="5"
+            <LakeTimer
+              size={ready ? Math.min(180, size) : size}
+              remaining={waiting ? left : 0}
             />
-            <Circle
-              cx="140"
-              cy="140"
-              r="129"
-              stroke={c.warm}
-              strokeWidth="5"
-              strokeLinecap="round"
-              fill="none"
-              strokeDasharray={[811, 811]}
-              strokeDashoffset={811 * (1 - left / 600)}
-              rotation="-90"
-              origin="140,140"
-            />
-            <Circle
-              cx="140"
-              cy="140"
-              r="118"
-              stroke="#DBBD9C"
-              strokeWidth="2"
-              strokeDasharray={[2, 10.36]}
-              fill="none"
-            />
-          </Svg>
-          <Breath>
-            <Fire width={waiting ? 48 : 65} />
-          </Breath>
+          </View>
+          {waiting ? (
+            <Text
+              accessibilityRole="timer"
+              style={[
+                s.numLight,
+                {
+                  fontSize: tight ? 38 : compact ? 48 : 60,
+                  color: c.ink,
+                  letterSpacing: -1.6,
+                },
+              ]}
+              maxFontSizeMultiplier={1.25}
+            >
+              {clock(left)}
+            </Text>
+          ) : (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[s.title, styles.centered, { fontSize: 26 }]}
+            >
+              {ready
+                ? "可以开聊了"
+                : stage === "starting"
+                  ? "准备录音"
+                  : "时间到了"}
+            </Text>
+          )}
+          <View style={[s.row, { marginTop: 5, gap: 6 }]}>
+            <MicOff size={15} color={c.soft} strokeWidth={1.7} />
+            <Text style={[s.note, { flexShrink: 1 }]}>
+              {waiting
+                ? "静心时不会录音"
+                : stage === "starting"
+                  ? "正在准备麦克风"
+                  : stage === "ringing" && canAuto.current
+                    ? "提醒音结束后自动开始录音"
+                    : "当前未录音"}
+            </Text>
+          </View>
+        </>
+      )}
+      <View
+        style={{
+          marginTop: "auto",
+          paddingTop: compact ? 12 : 20,
+          width: "100%",
+          gap: 8,
+        }}
+      >
+        {waiting && (
           <Text
             style={[
-              s.time,
+              s.heading,
+              styles.centered,
               {
-                fontSize: waiting ? 48 : 25,
-                marginVertical: 5,
-                fontWeight: waiting ? "400" : "700",
+                fontSize: tight ? 16 : 18,
+                lineHeight: tight ? 23 : 28,
+                letterSpacing: 0.6,
               },
             ]}
           >
-            {waiting
-              ? clock(left)
-              : stage === "starting"
-                ? "准备录音"
-                : "时间到了"}
+            今天，最想让对方听见哪句话？
           </Text>
-          <Text style={s.note}>
-            {waiting
-              ? "思考时不会录音"
-              : stage === "ringing"
-                ? "准备好开聊了吗？"
-                : "当前未录音"}
-          </Text>
-        </View>
-      )}
-      <View style={{ width: "100%", gap: 13 }}>
+        )}
         {!!warning && (
-          <Text style={[s.note, { textAlign: "center", color: c.warm }]}>
+          <Text
+            accessibilityLiveRegion="polite"
+            style={[
+              s.note,
+              styles.centered,
+              (!waiting || canAuto.current !== auto) && { color: c.warm },
+            ]}
+          >
             {warning}
           </Text>
         )}
         {capture ? (
           <>
-            <Text style={[s.note, { textAlign: "center" }]}>
+            <Text
+              style={[
+                s.note,
+                styles.centered,
+                { marginBottom: compact ? 4 : 11 },
+              ]}
+            >
               {paused
                 ? "暂停期间不会采集声音。"
-                : "请保持应用在前台，结束后先保存原声。"}
+                : saving
+                  ? "正在保存原声，请保持应用在前台。"
+                  : "请保持应用在前台，结束后先保存原声。"}
             </Text>
-            <View style={s.row}>
+            <View style={stackActions ? { gap: 10 } : [s.row, { gap: 13 }]}>
               <Button
-                style={s.grow}
+                style={stackActions ? undefined : s.grow}
                 quiet
                 label={paused ? "继续" : "暂停"}
-                disabled={stage === "saving" || switching || retrySave}
-                icon={paused ? CirclePlay : CirclePause}
+                disabled={saving || switching || retrySave}
+                icon={showActionIcons ? (paused ? Play : Pause) : undefined}
                 onPress={toggle}
               />
               <Button
-                style={s.grow}
-                loading={stage === "saving"}
+                style={stackActions ? undefined : { flex: 1.18 }}
+                loading={saving}
                 label={retrySave ? "重试保存" : "结束保存"}
-                disabled={switching || (duration < 1000 && stage !== "paused")}
-                icon={Square}
+                disabled={switching || (duration < 1000 && !paused)}
+                icon={showActionIcons ? Square : undefined}
                 onPress={() => leave()}
               />
             </View>
           </>
         ) : waiting ? (
           <>
-            <Text style={[s.body, { textAlign: "center" }]}>
-              想想今天最想让家人听见的一句话。
-            </Text>
             <Button
               label="已想好，提前开聊"
-              quiet
-              icon={ChevronRight}
+              style={{ marginTop: compact ? 3 : 13 }}
+              icon={ArrowRight}
+              iconEnd
               onPress={() => {
                 canAuto.current = false;
                 setWarning("");
                 change("ready");
               }}
             />
-            <View style={s.center}>
+            <View style={[s.center, { minHeight: 44 }]}>
               <QuietLink label="取消本次计时" onPress={leave} />
             </View>
           </>
-        ) : stage === "ready" ? (
+        ) : ready ? (
           <>
-            <Text style={s.note}>{notice}</Text>
+            <Text style={[styles.copy, { color: c.ink, marginBottom: 8 }]}>
+              {notice}
+            </Text>
             <Button
               label="大家已同意，开始录音"
               icon={Mic}
               onPress={() => void record()}
             />
-            <View style={s.center}>
+            <View style={[s.center, { minHeight: 44 }]}>
               <QuietLink label="先不录了" onPress={back} />
             </View>
           </>
         ) : (
-          <Text style={[s.note, { textAlign: "center" }]}>
-            请保持应用在前台
-          </Text>
+          <Text style={[s.note, styles.centered]}>请保持应用在前台</Text>
         )}
       </View>
     </ScrollView>

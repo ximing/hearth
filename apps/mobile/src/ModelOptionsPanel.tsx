@@ -100,9 +100,9 @@ export function ModelOptionsPanel({
                   accessibilityState={{ selected: id === model }}
                   onPress={() => choose(id)}
                   style={{
-                    backgroundColor: id === model ? c.ink : c.faint,
-                    borderRadius: 16,
-                    paddingHorizontal: 12,
+                    backgroundColor: id === model ? c.primary : c.faint,
+                    borderRadius: 22,
+                    paddingHorizontal: 14,
                     minHeight: 44,
                     maxWidth: "100%",
                     justifyContent: "center",
@@ -145,7 +145,7 @@ export function ModelOptionsPanel({
                       onPress={() => onInput({ ...edit, text: "" })}
                       style={[s.center, { minHeight: 44 }]}
                     >
-                      <Text style={[s.note, s.bold, { color: c.warm }]}>
+                      <Text style={[s.note, s.bold, { color: c.primary }]}>
                         恢复默认
                       </Text>
                     </Pressable>
@@ -162,7 +162,7 @@ export function ModelOptionsPanel({
                   keyboardType="decimal-pad"
                   autoCorrect={false}
                   placeholder="模型默认"
-                  placeholderTextColor={c.soft}
+                  placeholderTextColor={c.placeholder}
                   style={[
                     s.input,
                     {
@@ -175,7 +175,7 @@ export function ModelOptionsPanel({
                 />
                 {change.error ? (
                   <Text
-                    style={[s.note, { color: c.warm }]}
+                    style={[s.note, { color: c.danger }]}
                     accessibilityRole="alert"
                   >
                     {change.error}

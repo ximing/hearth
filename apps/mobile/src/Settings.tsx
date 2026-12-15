@@ -8,6 +8,7 @@ import {
   ScrollView,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
 import {
@@ -19,7 +20,8 @@ import {
   Plus,
   ShieldCheck,
   UsersRound,
-  HeartHandshake,
+  House,
+  NotebookPen,
   KeyRound,
   SlidersHorizontal,
   type LucideIcon,
@@ -28,7 +30,8 @@ import { api, message, RequestError } from "./api";
 import { SpacePanel, type Spaces } from "./Space";
 import { EditableAvatar } from "./EditableAvatar";
 import { useScreenDialog } from "./Dialog";
-import { s, c, Avatar, Tag, Button, Top, QuietLink } from "./ui";
+import { SectionHeading } from "./SectionHeading";
+import { s, c, Scene, Avatar, Tag, Button, Top, QuietLink } from "./ui";
 import type { Member, User } from "./model";
 import ModelEditor from "./ModelEditor";
 import { modelPatch } from "./modelSchema";
@@ -59,6 +62,9 @@ type Props = {
   initialSection?: "space" | "family" | "ai" | "speech";
 };
 const palettes = [
+  c.tint,
+  c.cream,
+  c.sky,
   "#B94929",
   "#526C56",
   "#526A87",
@@ -79,7 +85,7 @@ const presets = [
 ];
 const titles = {
   mine: "我的",
-  space: "共同空间",
+  space: "空间管理",
   family: "家庭成员",
   member: "成员档案",
   ai: "总结模型",
@@ -104,6 +110,81 @@ const wrap = {
   flexWrap: "wrap" as const,
   gap: 9,
 };
+function Preference({
+  icon: Icon,
+  label,
+  detail,
+  tone = "mint",
+  onPress,
+}: {
+  icon: LucideIcon;
+  label: string;
+  detail: React.ReactNode;
+  tone?: "sky" | "mint" | "sun";
+  onPress: () => void;
+}) {
+  const { width, fontScale } = useWindowDimensions();
+  const stack = width < 355 || fontScale > 1.2;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [
+        s.row,
+        {
+          gap: 11,
+          minHeight: 70,
+          paddingVertical: 9,
+          opacity: pressed ? 0.65 : 1,
+        },
+      ]}
+    >
+      <View
+        style={[
+          s.center,
+          {
+            width: 39,
+            height: 39,
+            borderRadius: 20,
+            backgroundColor:
+              tone === "mint" ? c.tint : tone === "sky" ? c.sky : c.cream,
+          },
+        ]}
+      >
+        <Icon
+          size={19}
+          strokeWidth={1.7}
+          color={
+            tone === "mint" ? c.primary : tone === "sky" ? "#2E7086" : c.warm
+          }
+        />
+      </View>
+      <View style={[s.grow, stack ? { gap: 5 } : [s.between, { gap: 7 }]]}>
+        <Text style={[s.body, { fontSize: 16, fontWeight: "600" }]}>
+          {label}
+        </Text>
+        {typeof detail === "string" ? (
+          <Text
+            style={[
+              s.note,
+              {
+                flexShrink: 1,
+                fontSize: 14,
+                textAlign: stack ? "left" : "right",
+              },
+            ]}
+            numberOfLines={2}
+          >
+            {detail}
+          </Text>
+        ) : (
+          detail
+        )}
+      </View>
+      <ChevronRight size={17} color={c.soft} />
+    </Pressable>
+  );
+}
 function Row({
   label,
   detail,
@@ -135,14 +216,14 @@ function Row({
           style={[
             s.center,
             {
-              borderRadius: 17,
-              width: 45,
-              height: 45,
-              backgroundColor: active ? c.leaf : c.light,
+              borderRadius: 20,
+              width: 40,
+              height: 40,
+              backgroundColor: active ? c.leaf : c.cream,
             },
           ]}
         >
-          <Icon size={22} color={active ? c.green : c.warm} />
+          <Icon size={20} color={active ? c.green : c.warm} />
         </View>
       ) : null}
       <View style={s.grow}>
@@ -181,7 +262,7 @@ function Field({
         accessibilityLabel={label}
         style={s.input}
         placeholder={hint}
-        placeholderTextColor="#93857A"
+        placeholderTextColor={c.placeholder}
         secureTextEntry={secret}
         autoComplete="off"
         importantForAutofill="no"
@@ -201,6 +282,8 @@ export default function Settings({
   onSpaceChange,
   initialSection,
 }: Props) {
+  const { width, fontScale } = useWindowDimensions();
+  const showFlowers = width >= 360 && fontScale <= 1.2;
   const scroll = useRef<ScrollView>(null);
   const spaceBack = useRef<(() => boolean) | null>(null);
   const [page, setPage] = useState<Panel>(initialSection || "mine");
@@ -360,7 +443,7 @@ export default function Settings({
       m || {
         id: "",
         name: "",
-        color: palettes[members.length % palettes.length],
+        color: palettes[members.length % 3],
         avatar: "",
       },
     );
@@ -496,18 +579,13 @@ export default function Settings({
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           s.page,
-          { paddingTop: page === "mine" ? 24 : 8, paddingBottom: 80 },
+          page === "mine"
+            ? { paddingTop: 16, paddingBottom: 22, gap: 22 }
+            : { paddingTop: 8, paddingBottom: 70 },
         ]}
       >
         {page === "mine" && (
-          <View style={s.row}>
-            <View style={s.grow}>
-              <Text style={s.label}>HEARTH / 围炉</Text>
-              <Text style={[s.title, { marginTop: 6 }]}>
-                {user.name || "我的围炉"}
-              </Text>
-              <Text style={s.note}>{user.email || "统一账号已登录"}</Text>
-            </View>
+          <View style={[s.row, { minHeight: 120, gap: 17 }]}>
             <EditableAvatar
               label={user.name || "我"}
               disabled={busy}
@@ -521,6 +599,18 @@ export default function Settings({
                 setPhotoId(result.photoId);
               }}
             />
+            <View style={[s.grow, { gap: 4 }]}>
+              <Text
+                accessibilityRole="header"
+                style={[s.title, s.serif, { fontSize: 28, lineHeight: 38 }]}
+              >
+                {user.name || "我的围炉"}
+              </Text>
+              <Text style={s.note}>{user.email || "统一账号已登录"}</Text>
+            </View>
+            {showFlowers && (
+              <Scene kind="flower" width={user.email ? 98 : 122} height={114} />
+            )}
           </View>
         )}
         {!cfg ? (
@@ -533,57 +623,73 @@ export default function Settings({
           <>
             {page === "mine" && (
               <>
-                <View style={s.card}>
-                  <Row
+                <View style={{ gap: 3 }}>
+                  <SectionHeading>家人与空间</SectionHeading>
+                  <Preference
                     label="家庭成员"
                     icon={UsersRound}
                     detail={
-                      members.length
-                        ? members.map((m) => m.name).join("、")
-                        : "为一起聊天的人添加昵称"
+                      members.length ? (
+                        <View
+                          style={[
+                            s.row,
+                            { gap: 0, flexWrap: "wrap", flexShrink: 1 },
+                          ]}
+                        >
+                          {members.slice(0, 3).map((m) => (
+                            <Pressable
+                              key={m.id}
+                              accessibilityRole="button"
+                              onPress={() => editPerson(m)}
+                              hitSlop={{ top: 5, bottom: 5 }}
+                              accessibilityLabel={"编辑" + m.name}
+                              style={{
+                                marginLeft: 0,
+                                borderRadius: 19,
+                                borderWidth: 2,
+                                borderColor: c.paper,
+                              }}
+                            >
+                              <Avatar member={m} size={31} />
+                            </Pressable>
+                          ))}
+                          {members.length > 3 && (
+                            <Text style={s.note}> +{members.length - 3}</Text>
+                          )}
+                        </View>
+                      ) : (
+                        "添加家人"
+                      )
                     }
                     onPress={() => go("family")}
                   />
-                  {!!members.length && (
-                    <View style={wrap}>
-                      {members.map((m) => (
-                        <Pressable
-                          key={m.id}
-                          accessibilityLabel={"编辑" + m.name}
-                          onPress={() => editPerson(m)}
-                        >
-                          <Avatar member={m} size={40} />
-                        </Pressable>
-                      ))}
-                    </View>
-                  )}
-                  <View style={s.rule} />
-                  <Row
-                    icon={HeartHandshake}
+                  <View style={[s.rule, { marginLeft: 50 }]} />
+                  <Preference
                     label="共同空间"
-                    detail="管理空间、邀请家人和移动对话"
+                    icon={House}
+                    tone="sun"
+                    detail={
+                      spaces.loading
+                        ? "正在确认…"
+                        : spaces.active?.name || "个人空间"
+                    }
                     onPress={() => go("space")}
                   />
                 </View>
-                <Text style={s.heading}>转写与总结</Text>
-                <View style={s.card}>
-                  <Row
-                    icon={AudioLines}
+                <View style={{ gap: 3 }}>
+                  <SectionHeading>转写与总结</SectionHeading>
+                  <Preference
                     label="语音转写"
-                    active={speech}
+                    icon={AudioLines}
+                    tone="sky"
                     detail={speech ? "通义听悟 · 已配置" : "配置个人听悟项目"}
                     onPress={() => go("speech")}
                   />
-                  <View style={s.rule} />
-                  <Row
-                    icon={Feather}
+                  <View style={[s.rule, { marginLeft: 50 }]} />
+                  <Preference
                     label="总结模型"
-                    active={!!selected}
-                    detail={
-                      selected
-                        ? selected.label + " · " + route?.model
-                        : "选择供应商与模型"
-                    }
+                    icon={NotebookPen}
+                    detail={selected ? route?.model : "选择供应商与模型"}
                     onPress={() => go("ai")}
                   />
                 </View>
@@ -611,7 +717,7 @@ export default function Settings({
                   为每个人选个头像。每次转写后，试听一句，再把发言关联到这里的成员。
                 </Text>
                 {members.length ? (
-                  <View style={s.card}>
+                  <View style={{ gap: 10 }}>
                     {members.map((m) => (
                       <Row
                         member={m}
@@ -624,7 +730,7 @@ export default function Settings({
                 ) : (
                   <View style={[s.card, s.center, { paddingVertical: 38 }]}>
                     <UsersRound size={42} color={c.green} />
-                    <Text style={s.heading}>今天和谁一起聊？</Text>
+                    <Text style={[s.heading, s.serif]}>今天和谁一起聊？</Text>
                     <Text style={s.note}>可以从你自己开始。</Text>
                   </View>
                 )}
@@ -691,7 +797,17 @@ export default function Settings({
                       <Pressable
                         key={color}
                         accessibilityLabel={
-                          ["炉红", "松绿", "湖蓝", "莓紫", "赭黄", "丁香"][i]
+                          [
+                            "薄荷",
+                            "浅杏",
+                            "天蓝",
+                            "炉红",
+                            "松绿",
+                            "湖蓝",
+                            "莓紫",
+                            "赭黄",
+                            "丁香",
+                          ][i]
                         }
                         accessibilityRole="button"
                         accessibilityState={{
@@ -709,7 +825,7 @@ export default function Settings({
                         onPress={() => setPerson({ ...person, color })}
                       >
                         {color === person.color && (
-                          <Check size={18} color={c.card} />
+                          <Check size={18} color={i < 3 ? c.ink : c.card} />
                         )}
                       </Pressable>
                     ))}
@@ -738,13 +854,15 @@ export default function Settings({
             )}
             {page === "speech" && (
               <>
-                <Text style={s.heading}>阿里云 · 通义听悟</Text>
+                <Text style={[s.title, s.serif, { fontSize: 25 }]}>
+                  阿里云 · 通义听悟
+                </Text>
                 <Text style={s.note}>
                   使用你的听悟项目做会后转写。请使用仅有听悟任务权限的 RAM
                   用户，不要填写阿里云主账号密钥。
                 </Text>
                 {speech && (
-                  <View style={[s.card, { backgroundColor: c.leaf }]}>
+                  <View style={{ gap: 10 }}>
                     <Text style={[s.body, s.bold]}>已保存个人配置</Text>
                     <Button
                       quiet
@@ -761,7 +879,7 @@ export default function Settings({
                   </View>
                 )}
                 <View style={s.card}>
-                  <Text style={s.heading}>
+                  <Text style={[s.heading, s.serif]}>
                     {speech ? "更新凭据" : "配置凭据"}
                   </Text>
                   <Field
@@ -812,8 +930,8 @@ export default function Settings({
             )}
             {page === "ai" && (
               <>
-                <View style={s.card}>
-                  <Text style={s.label}>当前总结模型</Text>
+                <View style={{ gap: 12 }}>
+                  <SectionHeading>当前总结模型</SectionHeading>
                   <Row
                     icon={Feather}
                     active={!!selected}
@@ -840,7 +958,7 @@ export default function Settings({
                     />
                   )}
                 </View>
-                <Text style={s.heading}>我的供应商</Text>
+                <SectionHeading>我的供应商</SectionHeading>
                 {cfg.providers.map((p) => (
                   <View style={s.card} key={p.id}>
                     <Row
@@ -1026,10 +1144,9 @@ export default function Settings({
           </Text>
         )}
         {page === "mine" && (
-          <Button
-            quiet
-            icon={LogOut}
-            label="退出登录"
+          <Pressable
+            accessibilityRole="button"
+            style={[s.row, s.center, { minHeight: 48 }]}
             onPress={() =>
               confirm(
                 "退出当前账号？",
@@ -1038,7 +1155,12 @@ export default function Settings({
                 onSignOut,
               )
             }
-          />
+          >
+            <LogOut size={16} color={c.soft} />
+            <Text style={[s.body, { color: c.soft, fontSize: 14 }]}>
+              退出登录
+            </Text>
+          </Pressable>
         )}
       </ScrollView>
     </KeyboardAvoidingView>

@@ -23,7 +23,7 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react-native";
-import { c, Fire } from "./ui";
+import { c, Fire, Scene, s } from "./ui";
 import {
   createDialogs,
   type DialogButton,
@@ -52,9 +52,12 @@ export function useScreenDialog(key?: string, embedded = false) {
 function DialogCard({ entry }: { entry: DialogRequest }) {
   const { title, message, buttons } = entry;
   const { width, fontScale } = useWindowDimensions();
+  const menu =
+    buttons.length > 2 && buttons.some((button) => button.style === "cancel");
   const dangerous = buttons.some((b) => b.style === "destructive");
   const positive = title.includes("成功");
-  const iconColor = positive ? c.green : c.warm;
+  const ending = title === "结束这次对话？";
+  const iconColor = dangerous ? c.danger : positive ? c.primary : c.warm;
   const Icon = title.includes("退出")
     ? LogOut
     : dangerous
@@ -101,37 +104,55 @@ function DialogCard({ entry }: { entry: DialogRequest }) {
           keyboardShouldPersistTaps="handled"
           bounces={false}
         >
-          <View
-            style={[
-              styles.emblem,
-              { backgroundColor: positive ? c.leaf : c.light },
-            ]}
-            importantForAccessibility="no-hide-descendants"
-          >
-            {Icon ? (
-              <Icon size={27} color={iconColor} strokeWidth={1.75} />
-            ) : (
-              <Fire width={29} />
-            )}
-          </View>
+          {ending ? (
+            <View style={{ marginBottom: 10 }}>
+              <Scene kind="flower" width={110} height={73} />
+            </View>
+          ) : menu ? null : (
+            <View
+              style={[
+                styles.emblem,
+                {
+                  backgroundColor: dangerous
+                    ? c.dangerBg
+                    : positive
+                      ? c.tint
+                      : c.cream,
+                },
+              ]}
+              importantForAccessibility="no-hide-descendants"
+            >
+              {Icon ? (
+                <Icon size={27} color={iconColor} strokeWidth={1.75} />
+              ) : (
+                <Fire width={29} />
+              )}
+            </View>
+          )}
           <Text accessibilityRole="header" style={styles.title}>
             {title}
           </Text>
           {!!message && <Text style={styles.body}>{message}</Text>}
           <View
-            style={[styles.actions, stacked && { flexDirection: "column" }]}
+            style={[
+              styles.actions,
+              stacked && { flexDirection: "column" },
+              menu && { gap: 0, marginTop: 18 },
+            ]}
           >
             {buttons.map((button, i) => {
+              const option = menu && button.style !== "cancel";
               const secondary =
                 button.style === "cancel" ||
-                (button.style !== "destructive" &&
+                (!menu &&
+                  button.style !== "destructive" &&
                   buttons.length > 1 &&
                   i === 0);
               const fill = secondary
-                ? c.faint
+                ? c.tint
                 : button.style === "destructive"
-                  ? "#A43C25"
-                  : iconColor;
+                  ? c.danger
+                  : c.primary;
               return (
                 <Pressable
                   key={i}
@@ -150,12 +171,19 @@ function DialogCard({ entry }: { entry: DialogRequest }) {
                     styles.button,
                     !stacked && { flex: 1 },
                     { backgroundColor: fill, opacity: pressed ? 0.78 : 1 },
+                    option && styles.option,
+                    menu && secondary && { marginTop: 10 },
+                    option && pressed && { backgroundColor: c.faint },
                   ]}
                 >
                   <Text
                     style={[
                       styles.buttonText,
-                      { color: secondary ? c.ink : c.card },
+                      { color: secondary ? c.primary : c.white },
+                      option && {
+                        color:
+                          button.style === "destructive" ? c.danger : c.ink,
+                      },
                     ]}
                   >
                     {button.text}
@@ -196,7 +224,7 @@ export function DialogHost({ embedded = false }: { embedded?: boolean }) {
 const styles = StyleSheet.create({
   layer: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(37, 25, 17, 0.48)",
+    backgroundColor: c.scrim,
     paddingHorizontal: 22,
     paddingVertical: 40,
     justifyContent: "center",
@@ -213,8 +241,8 @@ const styles = StyleSheet.create({
     elevation: 12,
   },
   content: {
-    paddingTop: 26,
-    paddingHorizontal: 22,
+    paddingTop: 22,
+    paddingHorizontal: 20,
     paddingBottom: 21,
     alignItems: "center",
   },
@@ -227,10 +255,10 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   title: {
-    fontSize: 21,
-    fontWeight: "700",
+    ...s.serif,
+    fontSize: 24,
     color: c.ink,
-    lineHeight: 30,
+    lineHeight: 35,
     textAlign: "center",
   },
   body: {
@@ -240,18 +268,25 @@ const styles = StyleSheet.create({
     textAlign: "center",
     color: c.soft,
   },
-  actions: { flexDirection: "row", width: "100%", marginTop: 23, gap: 10 },
+  actions: { flexDirection: "row", width: "100%", marginTop: 27, gap: 10 },
+  option: {
+    backgroundColor: "transparent",
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: c.line,
+    borderRadius: 0,
+    minHeight: 52,
+  },
   button: {
     justifyContent: "center",
     alignItems: "center",
-    paddingVertical: 13,
+    paddingVertical: 12,
     paddingHorizontal: 8,
-    minHeight: 50,
-    borderRadius: 17,
+    minHeight: 48,
+    borderRadius: 24,
   },
   buttonText: {
-    fontWeight: "700",
-    fontSize: 16,
+    fontWeight: "600",
+    fontSize: 15,
     lineHeight: 23,
     textAlign: "center",
   },

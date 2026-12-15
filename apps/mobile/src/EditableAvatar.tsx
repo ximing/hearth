@@ -10,7 +10,7 @@ import {
   useWindowDimensions,
   type GestureResponderEvent,
 } from "react-native";
-import { ImagePlus, Images, Minus, Plus, X } from "lucide-react-native";
+import { Camera, Images, Minus, Plus, X } from "lucide-react-native";
 import * as Picker from "expo-image-picker";
 import {
   ImageManipulator,
@@ -200,9 +200,16 @@ export function EditableAvatar({
     Math.min(246, width - 84, Math.max(130, height * 0.32)),
   );
   const staged = !!member || spaceId !== undefined;
-  const size = staged ? 92 : 72;
+  const size = staged ? 92 : 74;
   const hasPhoto = preview === undefined ? !!photoId : !!preview;
-  const original = { member, label, photoId, preview, spaceId };
+  const original = {
+    member,
+    label,
+    photoId,
+    preview,
+    spaceId,
+    tone: staged ? undefined : ("mint" as const),
+  };
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -283,10 +290,10 @@ export function EditableAvatar({
         <View>
           <Avatar {...original} size={size} />
           <View style={[s.center, styles.badge]}>
-            <ImagePlus color={c.card} size={15} strokeWidth={2.2} />
+            <Camera color={c.card} size={15} strokeWidth={2.2} />
           </View>
         </View>
-        {staged && <Text style={[s.note, { color: c.warm }]}>更换头像</Text>}
+        {staged && <Text style={[s.note, { color: c.primary }]}>更换头像</Text>}
       </Pressable>
       <Modal
         transparent
@@ -422,13 +429,13 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     borderColor: c.paper,
     borderWidth: 2,
-    backgroundColor: c.warm,
+    backgroundColor: c.primary,
   },
   layer: {
     flex: 1,
     justifyContent: "flex-end",
     alignItems: "center",
-    backgroundColor: "#211A1366",
+    backgroundColor: c.scrim,
   },
   sheet: {
     width: "100%",

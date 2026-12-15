@@ -16,10 +16,11 @@ import {
   ArrowRight,
   BookOpen,
   ChevronRight,
-  CircleUserRound,
+  UserRound,
   Clock3,
-  Flame,
-  Leaf,
+  House,
+  HardDrive,
+  Layers,
   LockKeyhole,
   Search,
   Timer,
@@ -41,13 +42,7 @@ import {
   type Local,
 } from "../src/model";
 import { useSpaces, SpaceSwitch } from "../src/Space";
-import {
-  audience,
-  fallbackNotice,
-  ownership,
-  statusText,
-  filtered,
-} from "../src/sharing";
+import { audience, fallbackNotice, statusText, filtered } from "../src/sharing";
 import {
   entries,
   send,
@@ -55,8 +50,9 @@ import {
   exportBusy,
   type Transfer,
 } from "../src/outbox";
+import { localNotice, listScope } from "../src/recordingView";
 import { LocalReview, transferLabel } from "../src/LocalReview";
-import { Breath, Button, Fire, Landscape, QuietLink, c, s } from "../src/ui";
+import { Button, Fire, Scene, Wordmark, QuietLink, c, s } from "../src/ui";
 import { Ritual, Setup } from "../src/Ritual";
 import Settings from "../src/Settings";
 import Review from "../src/Review";
@@ -64,64 +60,97 @@ import Review from "../src/Review";
 const Login = observer(function Login() {
   const account = useService(Account);
   const [pin, setPin] = useState("");
-  const { height } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
+  const compact = height < 730 || fontScale > 1.2;
+  const coverWidth = Math.min(width - 68, 376);
+  const coverHeight = Math.min(
+    coverWidth * 1.045,
+    height * (compact ? 0.32 : 0.405),
+  );
   return (
     <ScrollView
+      keyboardShouldPersistTaps="handled"
       contentContainerStyle={[
         s.page,
         {
           flexGrow: 1,
-          justifyContent: "space-between",
-          paddingTop: 32,
-          paddingBottom: 30,
+          paddingTop: compact ? 14 : 30,
+          paddingBottom: 22,
+          gap: 0,
+          alignItems: "center",
         },
       ]}
     >
-      <View style={[s.row, s.center]}>
-        <Fire width={27} />
-        <Text
+      <Wordmark size={29} />
+      {!account.manual && (
+        <View
           style={{
-            fontWeight: "700",
-            letterSpacing: 3,
-            color: c.ink,
-            fontSize: 18,
+            width: coverWidth,
+            height: coverHeight,
+            marginTop: compact ? 22 : 38,
+            marginBottom: compact ? 18 : 34,
+            borderTopLeftRadius: Math.min(coverWidth / 2, coverHeight - 12),
+            borderTopRightRadius: Math.min(coverWidth / 2, coverHeight - 12),
+            borderBottomLeftRadius: 12,
+            borderBottomRightRadius: 12,
+            overflow: "hidden",
+            backgroundColor: c.sky,
           }}
         >
-          围炉
-        </Text>
-        <Text style={[s.label, { letterSpacing: 3 }]}>HEARTH</Text>
-      </View>
-      <View style={{ gap: 22 }}>
-        <Breath>
-          <Landscape height={Math.min(268, height * 0.32)} />
-        </Breath>
-        <View style={{ gap: 12, alignItems: "center" }}>
-          <Text style={[s.title, { fontSize: 29 }]}>留一点时间给彼此</Text>
-          <Text
-            style={[s.body, s.muted, { textAlign: "center", lineHeight: 26 }]}
-          >
-            先安静十分钟，再听听家人的心里话。{"\n"}
-            让每一次交谈，都能被好好记住。
-          </Text>
+          <Scene kind="login" height={coverHeight} />
         </View>
-      </View>
-      <View style={{ gap: 16 }}>
+      )}
+      <Text
+        accessibilityRole="header"
+        style={[
+          s.title,
+          s.serif,
+          {
+            fontSize: compact ? 26 : 30,
+            lineHeight: 42,
+            textAlign: "center",
+            letterSpacing: 1.4,
+            marginTop: account.manual ? 28 : 0,
+          },
+        ]}
+      >
+        {account.manual ? "输入登录码" : "留一点时间给彼此"}
+      </Text>
+      <Text style={[s.body, s.muted, { textAlign: "center", marginTop: 10 }]}>
+        {account.manual
+          ? "请填入浏览器显示的 8 位数字"
+          : "先静心十分钟，再听听彼此的心里话。"}
+      </Text>
+      <View
+        style={{
+          width: "100%",
+          gap: 16,
+          marginTop: account.manual ? 26 : "auto",
+          paddingTop: 24,
+        }}
+      >
         {!!account.error && (
-          <Text style={[s.note, { color: c.warm }]}>{account.error}</Text>
+          <Text accessibilityRole="alert" style={[s.note, { color: c.danger }]}>
+            {account.error}
+          </Text>
         )}
         {account.manual ? (
-          <View style={{ gap: 12 }}>
-            <Text style={[s.body, s.bold]}>输入浏览器显示的 8 位登录码</Text>
+          <View style={{ gap: 16 }}>
             <TextInput
               accessibilityLabel="登录码"
               style={[
                 s.input,
-                { fontSize: 26, textAlign: "center", letterSpacing: 6 },
+                s.num,
+                {
+                  fontSize: 26,
+                  textAlign: "center",
+                  letterSpacing: width < 350 ? 3 : 6,
+                },
               ]}
               keyboardType="number-pad"
               maxLength={8}
-              placeholder="· · · · · · · ·"
-              placeholderTextColor={c.soft}
+              placeholder="········"
+              placeholderTextColor={c.placeholder}
               value={pin}
               onChangeText={(v) => setPin(v.replace(/[^0-9]/g, ""))}
             />
@@ -144,24 +173,169 @@ const Login = observer(function Login() {
             </View>
           </View>
         ) : (
-          <>
-            {" "}
-            <Button
-              label="使用统一账号登录"
-              icon={ArrowRight}
-              loading={account.busy}
-              onPress={() => void account.login()}
-            />
-          </>
+          <Button
+            label="使用统一账号登录"
+            icon={ArrowRight}
+            iconEnd
+            loading={account.busy}
+            onPress={() => void account.login()}
+          />
         )}
-        <View style={[s.row, s.center]}>
+        <View style={[s.row, s.center, { gap: 6 }]}>
           <LockKeyhole size={14} color={c.soft} />
-          <Text style={s.note}>录音前可选择个人或共同空间</Text>
+          <Text style={[s.note, { flexShrink: 1 }]}>
+            录音前可选择个人或共同空间
+          </Text>
         </View>
       </View>
     </ScrollView>
   );
 });
+
+function Entry({
+  row,
+  pending,
+  transfer,
+  fallback,
+  home,
+  all,
+  open,
+}: {
+  row: Conversation;
+  pending?: Local;
+  transfer?: Transfer;
+  fallback: boolean;
+  home: boolean;
+  all: boolean;
+  open: (id: string) => void;
+}) {
+  const day = new Date(row.startedAt);
+  const year = day.getFullYear();
+  const currentYear = year === new Date().getFullYear();
+  const notice = localNotice(pending, transfer);
+  const needsReview = !!notice;
+  const scopeLabel = listScope(row, all, fallback);
+  const audienceLabel = all ? scopeLabel : listScope(row, true, fallback);
+  const duration = clock(row.durationMs / 1000);
+  const status = pending
+    ? transferLabel(pending, transfer)
+    : statusText(row, labels[row.status]);
+  const stateLabel =
+    needsReview &&
+    pending?.state === "recovered" &&
+    !pending.gap &&
+    !pending.cloudMissing &&
+    !transfer
+      ? "本机找回"
+      : status;
+  const alert =
+    needsReview ||
+    fallback ||
+    ["failed", "needs_speech", "needs_model"].includes(row.status);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={[
+        row.title,
+        when(row.startedAt),
+        savedDuration(row.durationMs),
+        audienceLabel,
+        status,
+        notice,
+      ]
+        .filter(Boolean)
+        .join("，")}
+      onPress={() => open(row.id)}
+      style={({ pressed }) => [
+        s.row,
+        {
+          gap: 14,
+          minHeight: home ? 72 : 80,
+          paddingVertical: 12,
+          opacity: pressed ? 0.62 : 1,
+        },
+        needsReview && {
+          backgroundColor: c.cream,
+          marginHorizontal: -10,
+          paddingHorizontal: 10,
+          borderRadius: 15,
+        },
+      ]}
+    >
+      <View style={[s.center, { minWidth: 39, gap: 2 }]} accessible={false}>
+        <Text
+          maxFontSizeMultiplier={1.3}
+          style={[
+            s.serif,
+            {
+              fontSize: 24,
+              lineHeight: 28,
+              color: needsReview ? c.warm : c.primary,
+            },
+          ]}
+        >
+          {String(day.getDate()).padStart(2, "0")}
+        </Text>
+        <Text
+          maxFontSizeMultiplier={1.3}
+          style={[
+            s.note,
+            {
+              fontSize: 12,
+              lineHeight: 16,
+              color: needsReview ? c.warm : c.soft,
+            },
+          ]}
+        >
+          {day.getMonth() + 1} 月
+        </Text>
+      </View>
+      <View style={[s.grow, { gap: 3 }]}>
+        <Text
+          style={[s.body, s.bold, { fontSize: 16 }]}
+          numberOfLines={home ? 1 : 2}
+        >
+          {row.title}
+        </Text>
+        <View style={[s.row, { gap: 5, rowGap: 1, flexWrap: "wrap" }]}>
+          <View style={[s.row, { gap: 5 }]}>
+            <Clock3 size={13} color={c.soft} />
+            <Text style={[s.note, s.num, { fontSize: 12.5, lineHeight: 20 }]}>
+              {!currentYear && year + " 年 · "}
+              {duration}
+            </Text>
+          </View>
+          <Text
+            style={[
+              s.note,
+              { fontSize: 12.5, lineHeight: 20, maxWidth: "100%" },
+            ]}
+          >
+            · {scopeLabel}
+          </Text>
+          <Text
+            style={[
+              s.note,
+              { fontSize: 12.5, lineHeight: 20, maxWidth: "100%" },
+              !!alert && { color: c.warm },
+            ]}
+          >
+            · {stateLabel}
+          </Text>
+        </View>
+        {!!notice && (
+          <View style={[s.row, { gap: 5 }]}>
+            <HardDrive size={14} color={c.warm} />
+            <Text style={[s.note, { color: c.warm, flexShrink: 1 }]}>
+              {notice}
+            </Text>
+          </View>
+        )}
+      </View>
+      <ChevronRight color={needsReview ? c.warm : c.soft} size={17} />
+    </Pressable>
+  );
+}
 type Screen = "home" | "history" | "settings" | "setup" | "ritual" | "review";
 function Home({
   user,
@@ -172,6 +346,8 @@ function Home({
   logout: () => void;
   expired: boolean;
 }) {
+  const { width, height, fontScale } = useWindowDimensions();
+  const compact = height < 730 || fontScale > 1.2;
   const [screen, setScreen] = useState<Screen>("home");
   const showDialog = useScreenDialog(screen);
   const [previous, setPrevious] = useState<Screen>("home");
@@ -400,9 +576,9 @@ function Home({
   const transfer = transfers[detail];
   const backups = local.filter(
     (row) =>
-      row.state === "recovered" ||
-      (row.state === "pending" &&
-        (row.gap || transfers[row.id]?.stage === "error")),
+      home &&
+      !shown.some((item) => item.id === row.id) &&
+      !!localNotice(row, transfers[row.id]),
   );
   if (screen === "setup")
     return (
@@ -423,7 +599,7 @@ function Home({
         begin={(data, auto) => {
           if (exporting) {
             showDialog("正在导出上一场", "请等本机导出完成后再开始录音。");
-            return;
+            return false;
           }
           setDraft({
             draft: data,
@@ -431,6 +607,7 @@ function Home({
             notice: audience(data) + " " + destinations(cfg),
           });
           setScreen("ritual");
+          return true;
         }}
       />
     );
@@ -497,8 +674,12 @@ function Home({
         />
       ) : (
         <ScrollView
+          key={screen}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={[s.page, { paddingTop: 19 }]}
+          contentContainerStyle={[
+            s.page,
+            { paddingTop: home ? 11 : 16, gap: 0, paddingBottom: 22 },
+          ]}
           refreshControl={
             <RefreshControl
               refreshing={loading}
@@ -506,100 +687,159 @@ function Home({
                 void spaces.refresh();
                 void sync(true);
               }}
-              colors={[c.warm]}
+              colors={[c.primary]}
             />
           }
         >
           {home ? (
             <>
-              <View style={s.between}>
-                <View style={s.row}>
-                  <Fire width={27} />
-                  <Text style={[s.heading, { fontSize: 21, letterSpacing: 2 }]}>
-                    围炉
-                  </Text>
-                  <Text style={s.label}>HEARTH</Text>
-                </View>
-                <Text style={s.note}>
+              <View
+                style={[
+                  s.between,
+                  { minHeight: 40, flexWrap: "wrap", rowGap: 5 },
+                ]}
+              >
+                <Wordmark size={compact ? 23 : 25} />
+                <Text style={[s.note, { letterSpacing: 0.4 }]}>
                   {d.getMonth() + 1} 月 {d.getDate()} 日 · 周
                   {"日一二三四五六"[d.getDay()]}
                 </Text>
               </View>
-              <SpaceSwitch spaces={spaces} manage={() => settings("space")} />
+              <View
+                style={{
+                  marginTop: compact ? 10 : 15,
+                  borderRadius: 18,
+                  overflow: "hidden",
+                  backgroundColor: c.sky,
+                }}
+              >
+                <Scene
+                  kind="home"
+                  height={Math.min(
+                    ((width - 48) * 9) / 16,
+                    height *
+                      (height / fontScale < 565
+                        ? 0.125
+                        : compact
+                          ? 0.19
+                          : 0.245),
+                  )}
+                />
+              </View>
+              <Text
+                accessibilityRole="header"
+                style={[
+                  s.title,
+                  s.serif,
+                  {
+                    marginTop: compact ? 10 : 19,
+                    fontSize: compact ? 26 : 31,
+                    lineHeight: compact ? 34 : 42,
+                    letterSpacing: 1.2,
+                  },
+                ]}
+              >
+                慢慢说，慢慢听
+              </Text>
+              <Text style={[s.body, s.muted, { marginTop: 4 }]}>
+                各自静心十分钟，再聊聊今天的心事。
+              </Text>
+              <View style={{ marginTop: compact ? 8 : 14, marginBottom: 11 }}>
+                <SpaceSwitch spaces={spaces} manage={() => settings("space")} />
+              </View>
+              <Button
+                label={exporting ? "上一场正在导出…" : "开始一次围炉"}
+                disabled={exporting}
+                icon={Timer}
+                onPress={() => {
+                  setSetupDraft(undefined);
+                  setScreen("setup");
+                }}
+              />
               {backups.map((row) => (
                 <Pressable
                   accessibilityRole="button"
                   key={row.id}
-                  style={[s.card, s.row, { backgroundColor: c.light }]}
+                  style={({ pressed }) => [
+                    s.row,
+                    {
+                      backgroundColor: c.cream,
+                      padding: 14,
+                      borderRadius: 15,
+                      marginTop: 14,
+                      opacity: pressed ? 0.65 : 1,
+                    },
+                  ]}
                   onPress={() => open(row.id)}
                 >
-                  <LockKeyhole size={18} color={c.warm} />
+                  <HardDrive size={18} color={c.warm} />
                   <View style={s.grow}>
                     <Text style={[s.body, s.bold]}>
                       {row.state === "recovered" ? "本机找回 " : "本机保留 "}
                       {savedDuration(row.durationMs)}
                     </Text>
-                    <Text style={s.note} numberOfLines={1}>
+                    <Text style={s.note} numberOfLines={2}>
                       {row.title} · {when(row.startedAt)}
                     </Text>
-                    <Text style={s.note}>
-                      {row.cloudMissing
-                        ? "云端找不到原会话，已停止自动上传"
-                        : row.gap
-                          ? "原声有缺口，可分段试听"
-                          : row.state === "recovered"
-                            ? "仅保存在这台设备，点此回听并确认"
-                            : "尚未同步完成，点此检查"}
+                    <Text style={[s.note, { color: c.warm }]}>
+                      {localNotice(row, transfers[row.id])}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={c.warm} />
                 </Pressable>
               ))}
-              <View
-                style={{
-                  backgroundColor: "#F4EDDF",
-                  borderRadius: 30,
-                  paddingHorizontal: 20,
-                  paddingBottom: 20,
-                  paddingTop: 19,
-                  gap: 7,
-                }}
-              >
-                <Text style={[s.title, { fontSize: 27, textAlign: "center" }]}>
-                  坐下来，聊一会儿
+              <View style={[s.between, { marginTop: compact ? 12 : 22 }]}>
+                <Text
+                  accessibilityRole="header"
+                  style={[
+                    s.heading,
+                    s.serif,
+                    { fontSize: 21, lineHeight: 30, flexShrink: 1 },
+                  ]}
+                >
+                  最近的对话
                 </Text>
-                <Text style={[s.note, { textAlign: "center" }]}>
-                  各自静心十分钟，然后轮流说与听。
-                </Text>
-                <Breath>
-                  <Landscape height={186} />
-                </Breath>
-                <Button
-                  label={exporting ? "上一场正在导出…" : "开始一次围炉"}
-                  disabled={exporting}
-                  icon={Timer}
-                  onPress={() => {
-                    setSetupDraft(undefined);
-                    setScreen("setup");
-                  }}
-                />
-              </View>
-              <View style={s.between}>
-                <Text style={s.heading}>最近的对话</Text>
-                <QuietLink
-                  label="查看全部"
+                <Pressable
+                  accessibilityRole="button"
                   onPress={() => setScreen("history")}
-                />
+                  style={({ pressed }) => [
+                    s.row,
+                    { gap: 3, minHeight: 44, opacity: pressed ? 0.6 : 1 },
+                  ]}
+                >
+                  <Text style={[s.note, { color: c.primary }]}>查看全部</Text>
+                  <ChevronRight size={15} color={c.primary} />
+                </Pressable>
               </View>
             </>
           ) : (
             <>
-              <View style={s.between}>
-                <Text style={s.title}>对话回顾</Text>
-                <QuietLink
-                  label={all ? "当前空间" : "全部空间"}
+              <View style={[s.between, { flexWrap: "wrap", marginBottom: 14 }]}>
+                <Text
+                  accessibilityRole="header"
+                  style={[s.title, s.serif, { fontSize: 28, lineHeight: 40 }]}
+                >
+                  对话回顾
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={all ? "只看当前空间" : "查看全部空间"}
                   onPress={() => setAll(!all)}
-                />
+                  style={({ pressed }) => [
+                    s.row,
+                    { gap: 6, minHeight: 44, opacity: pressed ? 0.6 : 1 },
+                  ]}
+                >
+                  <Layers size={17} color={c.primary} />
+                  <Text
+                    style={[
+                      s.body,
+                      { color: c.primary, fontSize: 14, fontWeight: "500" },
+                    ]}
+                  >
+                    {all ? "当前空间" : "全部空间"}
+                  </Text>
+                </Pressable>
               </View>
               {all ? (
                 <Text style={s.note}>全部空间 · 包含家人分享的对话</Text>
@@ -611,17 +851,27 @@ function Home({
                   s.row,
                   {
                     backgroundColor: c.faint,
-                    borderRadius: 18,
-                    paddingHorizontal: 14,
+                    borderRadius: 24,
+                    paddingHorizontal: 16,
+                    marginTop: 14,
+                    marginBottom: 13,
                   },
                 ]}
               >
-                <Search color={c.soft} size={19} />
+                <Search color={c.soft} size={18} />
                 <TextInput
+                  accessibilityLabel="查找话题或日期"
                   style={[
                     s.input,
                     s.grow,
-                    { fontSize: 15, borderBottomWidth: 0 },
+                    {
+                      fontSize: 15,
+                      borderBottomWidth: 0,
+                      minHeight: 46,
+                      paddingVertical: 9,
+                      paddingHorizontal: 0,
+                      backgroundColor: "transparent",
+                    },
                   ]}
                   value={query}
                   onChangeText={setQuery}
@@ -634,17 +884,17 @@ function Home({
           {remote.some(
             (row) => !row.spaceId && privateFallback.includes(row.id),
           ) && (
-            <Text style={[s.note, { color: c.warm }]}>
+            <Text style={[s.note, { color: c.warm, marginVertical: 8 }]}>
               原空间已失效，相关录音已保存到个人空间，仅你可见。
             </Text>
           )}
           {offline && (
-            <Text style={[s.note, { color: c.warm }]}>
+            <Text style={[s.note, { color: c.warm, marginVertical: 8 }]}>
               暂时连不上云端。正常保存的录音会在联网后补传，找回的录音需手动确认。
             </Text>
           )}
           {!!syncIssue && (
-            <Text style={[s.note, { color: c.warm }]}>
+            <Text style={[s.note, { color: c.warm, marginVertical: 8 }]}>
               同步未完成。{syncIssue} 下拉可重试。
             </Text>
           )}
@@ -652,21 +902,9 @@ function Home({
             <Text style={s.note}>部分对话等待删除，联网后会继续。</Text>
           )}
           {shown.length === 0 ? (
-            <View
-              style={[s.row, { paddingVertical: 16, paddingHorizontal: 4 }]}
-            >
-              <View
-                style={[
-                  s.center,
-                  {
-                    width: 52,
-                    height: 52,
-                    borderRadius: 26,
-                    backgroundColor: c.leaf,
-                  },
-                ]}
-              >
-                <Leaf color={c.green} size={23} />
+            <View style={[s.row, { paddingVertical: 16, gap: 14 }]}>
+              <View style={{ width: home ? 75 : 94 }}>
+                <Scene kind="flower" height={home ? 54 : 70} />
               </View>
               <View style={s.grow}>
                 <Text style={[s.body, s.bold]}>
@@ -675,77 +913,30 @@ function Home({
                 <Text style={s.note}>
                   {list.length
                     ? "换个关键词试试"
-                    : "原声、对话和约定都会留在这里。"}
+                    : "聊过的事、说好的约定，都会留在这里。"}
                 </Text>
               </View>
             </View>
           ) : (
-            shown.map((row) => {
+            shown.map((row, index) => {
               const pending = local.find((r) => r.id === row.id);
               return (
-                <Pressable
-                  key={row.id}
-                  accessibilityRole="button"
-                  onPress={() => open(row.id)}
-                  style={({ pressed }) => [
-                    s.row,
-                    {
-                      paddingBottom: 15,
-                      borderBottomWidth: 1,
-                      borderColor: c.line,
-                      opacity: pressed ? 0.6 : 1,
-                    },
-                  ]}
-                >
-                  <View
-                    style={[
-                      s.center,
-                      {
-                        backgroundColor: c.card,
-                        borderRadius: 15,
-                        paddingVertical: 8,
-                        width: 49,
-                        borderWidth: 1,
-                        borderColor: c.line,
-                      },
-                    ]}
-                  >
-                    <Text style={[s.heading, { fontWeight: "500" }]}>
-                      {new Date(row.startedAt).getDate()}
-                    </Text>
-                    <Text style={{ fontSize: 11, color: c.warm }}>
-                      {new Date(row.startedAt).getMonth() + 1} 月
-                    </Text>
-                  </View>
-                  <View style={s.grow}>
-                    <Text style={[s.body, s.bold]} numberOfLines={1}>
-                      {row.title}
-                    </Text>
-                    <View style={[s.row, { gap: 5 }]}>
-                      <Clock3 color={c.soft} size={12} />
-                      <Text style={s.note}>
-                        {clock(row.durationMs / 1000)} ·{" "}
-                        {pending
-                          ? transferLabel(pending, transfers[pending.id])
-                          : statusText(row, labels[row.status])}
-                      </Text>
-                    </View>
-                    <Text
-                      style={[
-                        s.note,
-                        { color: row.spaceId ? c.green : c.soft },
-                      ]}
-                      numberOfLines={2}
-                    >
-                      {!row.spaceId &&
+                <React.Fragment key={row.id}>
+                  {index > 0 && <View style={s.rule} />}
+                  <Entry
+                    row={row}
+                    transfer={transfers[row.id]}
+                    pending={pending}
+                    fallback={
+                      !row.spaceId &&
                       privateFallback.includes(row.id) &&
                       !pending
-                        ? "空间已失效 · 仅自己可见"
-                        : ownership(row, !!pending)}
-                    </Text>
-                  </View>
-                  <ChevronRight color={c.soft} size={17} />
-                </Pressable>
+                    }
+                    home={home}
+                    all={!home && all}
+                    open={open}
+                  />
+                </React.Fragment>
               );
             })
           )}
@@ -758,20 +949,21 @@ function Home({
             backgroundColor: c.paper,
             borderTopWidth: 1,
             borderColor: c.line,
-            paddingVertical: 8,
-            paddingHorizontal: 19,
+            minHeight: 68,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
           },
         ]}
       >
         {(
           [
-            ["home", "围炉", Flame],
+            ["home", "围炉", House],
             ["history", "回顾", BookOpen],
-            ["settings", "我的", CircleUserRound],
+            ["settings", "我的", UserRound],
           ] as const
         ).map(([key, text, Icon]) => {
           const active = screen === key;
-          const color = active ? c.warm : c.soft;
+          const color = active ? c.primary : c.soft;
           return (
             <Pressable
               key={key}
@@ -780,15 +972,21 @@ function Home({
               onPress={() => (key === "settings" ? settings() : setScreen(key))}
               style={({ pressed }) => [
                 s.center,
-                { flex: 1, minHeight: 56, gap: 5, opacity: pressed ? 0.65 : 1 },
+                { flex: 1, minHeight: 56, gap: 4, opacity: pressed ? 0.65 : 1 },
               ]}
             >
-              <Icon color={color} size={23} strokeWidth={active ? 2.3 : 1.7} />
+              <Icon
+                color={color}
+                size={22}
+                strokeWidth={active ? 2 : 1.7}
+                fill={active ? c.tint : "none"}
+              />
               <Text
                 style={{
                   color,
                   fontSize: 12,
-                  fontWeight: active ? "700" : "400",
+                  fontWeight: active ? "700" : "500",
+                  letterSpacing: 0.25,
                 }}
               >
                 {text}
@@ -809,7 +1007,8 @@ const Root = observer(function Root() {
   if (!account.ready)
     return (
       <View style={[s.center, s.grow]}>
-        <ActivityIndicator color={c.warm} />
+        <Fire width={68} />
+        <ActivityIndicator color={c.primary} style={{ marginTop: 16 }} />
       </View>
     );
   if (!account.user) return <Login />;

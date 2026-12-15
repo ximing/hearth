@@ -58,7 +58,7 @@ export function ModelChoice({
         style={({ pressed }) => [
           s.between,
           {
-            minHeight: 52,
+            minHeight: detail ? 44 : 50,
             flexWrap: "wrap",
             paddingVertical: 6,
             opacity: pressed ? 0.6 : 1,
@@ -76,7 +76,7 @@ export function ModelChoice({
             style={[
               s.body,
               {
-                color: value ? c.green : c.soft,
+                color: value ? c.primary : c.soft,
                 flexShrink: 1,
                 textAlign: "right",
               },
@@ -84,7 +84,7 @@ export function ModelChoice({
           >
             {display}
           </Text>
-          <ChevronDown size={16} color={c.soft} />
+          <ChevronDown size={16} color={c.primary} />
         </View>
       </Pressable>
       {open && (
@@ -125,7 +125,7 @@ export function ModelChoice({
                   style={s.input}
                   accessibilityLabel="筛选选项"
                   placeholder="输入名称筛选"
-                  placeholderTextColor={c.soft}
+                  placeholderTextColor={c.placeholder}
                   autoCapitalize="none"
                   autoCorrect={false}
                   onChangeText={setFilter}
@@ -152,10 +152,10 @@ export function ModelChoice({
                         styles.item,
                         {
                           backgroundColor: selected
-                            ? c.leaf
+                            ? c.tint
                             : pressed
                               ? c.faint
-                              : c.card,
+                              : c.paper,
                         },
                       ]}
                       onPress={() => {
@@ -195,7 +195,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(37,25,17,0.48)",
+    backgroundColor: c.scrim,
     paddingHorizontal: 22,
     paddingVertical: 44,
   },
@@ -207,7 +207,7 @@ const styles = StyleSheet.create({
     backgroundColor: c.paper,
     padding: 18,
     gap: 11,
-    elevation: 12,
+    elevation: 4,
   },
   item: {
     minHeight: 52,

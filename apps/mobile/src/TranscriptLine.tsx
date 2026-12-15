@@ -4,7 +4,7 @@ import { Pencil } from "lucide-react-native";
 import { c, s } from "./ui";
 import type { Sentence } from "./model";
 
-const ink = [c.green, "#A43D22", "#5A5785", "#2E6873", "#815633", "#924362"];
+const ink = [c.primary, "#286A87", "#5A5785", c.warm, "#815633", "#924362"];
 
 type Props = {
   line: Sentence;
@@ -39,9 +39,9 @@ export function TranscriptLine({
           pressed && styles.pressed,
         ]}
       >
-        <Text style={styles.words} textBreakStrategy="balanced">
+        <Text style={styles.words} textBreakStrategy="highQuality">
           <Text style={[styles.time, active && styles.activeTime]}>
-            {"▸\u00a0" + time + "\u2002"}
+            {time + "\u2002"}
           </Text>
           <Text
             style={[styles.name, { color: ink[speaker.index % ink.length] }]}
@@ -64,9 +64,9 @@ export function TranscriptLine({
           onPress={() => correct(line, "line")}
         >
           <Pencil
-            size={16}
+            size={15}
             strokeWidth={1.75}
-            color={active ? c.warm : c.soft}
+            color={active ? c.primary : c.soft}
           />
         </Pressable>
       )}
@@ -81,7 +81,7 @@ const styles = StyleSheet.create({
     borderColor: c.line,
   },
   playing: {
-    backgroundColor: c.light,
+    backgroundColor: c.tint,
     borderRadius: 12,
     borderColor: "transparent",
   },
@@ -92,7 +92,7 @@ const styles = StyleSheet.create({
     bottom: 10,
     width: 3,
     borderRadius: 2,
-    backgroundColor: c.warm,
+    backgroundColor: c.primary,
   },
   listen: {
     flex: 1,
@@ -110,8 +110,8 @@ const styles = StyleSheet.create({
     color: c.soft,
     fontWeight: "500",
   },
-  activeTime: { color: "#A43D22" },
-  name: { fontSize: 14, fontWeight: "700" },
-  edit: { width: 48, height: 50, borderRadius: 18 },
+  activeTime: { color: c.primary, fontWeight: "700" },
+  name: { fontSize: 14, fontWeight: "600" },
+  edit: { width: 44, height: 50, borderRadius: 18 },
   pressed: { opacity: 0.6 },
 });

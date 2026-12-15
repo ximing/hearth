@@ -1,23 +1,41 @@
 import { Resvg } from "@resvg/resvg-js";
 import { writeFileSync } from "node:fs";
 
-// One continuous flame above two curved forms, like hands around a hearth.
-const mark = `<g transform="translate(0 4)">
-<path fill="#FFF5DC" d="M480 158C546 288 365 336 357 466C352 537 394 590 465 606C409 513 513 475 523 401C587 468 617 514 556 606C710 568 737 405 616 308C625 367 598 380 598 380C591 299 559 209 480 158Z"/>
-<path fill="#FFC370" d="M516 477C512 506 471 530 471 567C471 626 553 629 553 568C553 532 528 516 516 477Z"/>
-<path d="M248 621Q334 715 435 724M776 621Q690 715 589 724" fill="none" stroke="#FFF5DC" stroke-width="68" stroke-linecap="round"/>
-<circle cx="512" cy="808" r="35" fill="#FFC370"/></g>`;
-for (const [name, scale] of [
-  ["icon", 0.91],
-  ["splash", 0.77],
-  ["adaptive", 0.74],
+// 拾页. The full dark silhouette under both leaves avoids a hairline at the fold.
+const silhouette =
+  "M54 93C85 103 105 116 127 131C145 101 180 81 185 46C214 106 221 176 146 201C137 204 127 205 115 202C78 195 62 177 58 147Z";
+const mark = `<path fill="#176C58" d="${silhouette}"/>
+<path fill="#2BA585" d="M54 93C85 103 105 116 127 131C116 154 111 178 115 202C78 195 62 177 58 147Z"/>
+<path fill="#FFAD59" d="M127 131C145 101 180 81 185 46C214 106 221 176 146 201C141 203 136 204 132 204L151 156C144 147 136 138 127 131Z"/>`;
+const mono = `<path fill="white" d="${silhouette}"/>`;
+
+for (const [name, size, scale] of [
+  ["icon", 1024, 1],
+  ["adaptive", 1024, 0.74],
+  ["monochrome", 1024, 0.74],
+  ["splash", 1024, 1],
+  ["mark", 256, 1.48],
 ]) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
- <defs><linearGradient id="rust" x1="0" y1="0" x2="0.2" y2="1"><stop stop-color="#D65A2F"/><stop offset="1" stop-color="#96331E"/></linearGradient></defs>
- ${name === "icon" ? '<rect width="1024" height="1024" fill="url(#rust)"/>' : name === "splash" ? '<circle cx="512" cy="512" r="486" fill="url(#rust)"/>' : ""}
- <g transform="translate(512 512) scale(${scale}) translate(-512 -512)">${mark}</g></svg>`;
+  const image =
+    new Resvg(`<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 256 256">
+    ${name === "icon" ? '<rect width="256" height="256" fill="#FFF2D6"/>' : ""}
+    <g transform="translate(128 128) scale(${scale}) translate(-128 -128)">${name === "monochrome" ? mono : mark}</g>
+  </svg>`).render();
+  if (name === "adaptive" || name === "monochrome") {
+    // Keep every visible pixel inside Android's guaranteed 66 dp circle.
+    const pixels = image.pixels;
+    const radius = (size * 33) / 108;
+    for (let i = 0; i < size * size; i++) {
+      if (!pixels[i * 4 + 3]) continue;
+      const x = (i % size) + 0.5 - size / 2;
+      const y = Math.floor(i / size) + 0.5 - size / 2;
+      if (x * x + y * y > radius * radius) {
+        throw Error(`${name} crosses the Android icon safe zone`);
+      }
+    }
+  }
   writeFileSync(
-    "apps/mobile/assets/" + name + ".png",
-    new Resvg(svg).render().asPng(),
+    new URL(`../apps/mobile/assets/${name}.png`, import.meta.url),
+    image.asPng(),
   );
 }

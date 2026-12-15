@@ -5,6 +5,7 @@ import {
   Pressable,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
 import Storage from "@react-native-async-storage/async-storage";
@@ -14,14 +15,17 @@ import {
   ChevronRight,
   Circle,
   CircleCheck,
-  HeartHandshake,
+  House,
+  Ticket,
+  Info,
   KeyRound,
   LockKeyhole,
   Plus,
   UsersRound,
 } from "lucide-react-native";
 import { api, assertOwner, message } from "./api";
-import { Avatar, Button, c, QuietLink, s } from "./ui";
+import { SectionHeading } from "./SectionHeading";
+import { Avatar, Button, c, QuietLink, s, Scene } from "./ui";
 import { EditableAvatar } from "./EditableAvatar";
 import { useScreenDialog } from "./Dialog";
 import {
@@ -106,22 +110,37 @@ export function useSpaces(userId: string) {
 }
 export type Spaces = ReturnType<typeof useSpaces>;
 
-function SpaceBadge({ space }: { space: Space | null }) {
-  return space ? (
-    <Avatar
-      label={space.name}
-      size={36}
-      spaceId={space.id}
-      photoId={space.photoId}
-    />
-  ) : (
+function SpaceBadge({
+  space,
+  size = 36,
+}: {
+  space: Space | null;
+  size?: number;
+}) {
+  if (space?.photoId)
+    return (
+      <Avatar
+        label={space.name}
+        tone="mint"
+        size={size}
+        spaceId={space.id}
+        photoId={space.photoId}
+      />
+    );
+  const Icon = space ? House : LockKeyhole;
+  return (
     <View
       style={[
         s.center,
-        { width: 36, height: 36, borderRadius: 18, backgroundColor: c.light },
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: c.sky,
+        },
       ]}
     >
-      <LockKeyhole size={17} color={c.warm} />
+      <Icon size={18} color="#2E7086" strokeWidth={1.7} />
     </View>
   );
 }
@@ -209,28 +228,33 @@ export function SpaceSwitch({
         style={({ pressed }) => [
           s.row,
           {
-            backgroundColor: active ? c.leaf : c.card,
-            borderColor: c.line,
-            borderWidth: 1,
-            padding: 13,
-            borderRadius: 20,
-            opacity: pressed ? 0.74 : 1,
+            gap: 9,
+            minHeight: 44,
+            opacity: pressed || disabled ? 0.68 : 1,
           },
         ]}
       >
-        <SpaceBadge space={active} />
-        <View style={s.grow}>
-          <Text style={[s.body, s.bold]}>{active?.name || "个人空间"}</Text>
-          <Text style={s.note}>
+        <SpaceBadge space={active} size={32} />
+        <View
+          style={[s.row, s.grow, { flexWrap: "wrap", columnGap: 9, rowGap: 0 }]}
+        >
+          <Text style={[s.body, { fontWeight: "600", maxWidth: "100%" }]}>
+            {active?.name || "个人空间"}
+          </Text>
+          <Text style={[s.note, { maxWidth: "100%" }]}>
             {spaces.loading
               ? "正在确认空间，暂时仅自己可见"
-              : descriptor(active)}
+              : active?.partnerName
+                ? "与" + active.partnerName + "共享"
+                : descriptor(active)}
           </Text>
         </View>
-        <Text style={[s.note, { color: c.green }]}>
-          {open ? "收起" : "切换"}
-        </Text>
-        <ChevronDown color={c.green} size={17} />
+        <View style={[s.row, { gap: 4 }]}>
+          <Text style={[s.note, { color: c.primary, fontSize: 14 }]}>
+            {open ? "收起" : "切换"}
+          </Text>
+          <ChevronDown color={c.primary} size={16} />
+        </View>
       </Pressable>
       {open && (
         <View style={s.card}>
@@ -275,6 +299,12 @@ export function SpacePanel({
   navigation: React.MutableRefObject<(() => boolean) | null>;
   scrollTop: () => void;
 }) {
+  const { width, fontScale } = useWindowDimensions();
+  const narrow = width < 365 || fontScale > 1.12;
+  const current = spaces.active;
+  const others = [null, ...spaces.items].filter(
+    (item) => (item?.id ?? null) !== (current?.id ?? null),
+  );
   const [mode, setMode] = useState<Mode>("list");
   const [target, setTarget] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -518,8 +548,8 @@ export function SpacePanel({
       ((r.spaceId ?? null) === target) === (mode !== "add"),
   );
   const selection = (
-    <View style={s.card}>
-      <Text style={s.heading}>
+    <View style={{ gap: 10 }}>
+      <Text style={[s.heading, s.serif]}>
         {mode === "create" ? "选择历史对话（可选）" : "选择我发起的对话"} ·{" "}
         {ids.length} 条
       </Text>
@@ -593,50 +623,187 @@ export function SpacePanel({
         <>
           {mode === "list" && (
             <>
-              <View
-                style={[
-                  s.card,
-                  { backgroundColor: c.leaf, borderColor: c.leaf },
-                ]}
-              >
-                <View style={s.row}>
-                  <HeartHandshake color={c.green} size={24} />
-                  <Text style={[s.heading, { color: c.green }]}>
-                    各自的空间，共同的回忆
-                  </Text>
+              <View style={{ gap: 14 }}>
+                <View style={{ overflow: "hidden", borderRadius: 21 }}>
+                  <Scene
+                    kind={current ? "home" : "ritual"}
+                    height={Math.min(198, Math.round((width - 48) * 0.51))}
+                  />
+                  <View
+                    style={[
+                      s.row,
+                      {
+                        position: "absolute",
+                        top: 13,
+                        left: 13,
+                        backgroundColor: c.paper,
+                        paddingVertical: 5,
+                        paddingHorizontal: 11,
+                        gap: 5,
+                        borderRadius: 18,
+                      },
+                    ]}
+                  >
+                    <Check color={c.primary} size={15} />
+                    <Text style={[s.note, s.bold, { color: c.primary }]}>
+                      {spaces.loading ? "正在确认…" : "当前空间"}
+                    </Text>
+                  </View>
                 </View>
-                <Text style={s.note}>
-                  一个共同空间只连接两人。可以创建多个空间，分别记录不同的对话。
-                </Text>
                 <View style={s.row}>
+                  {current?.photoId && <SpaceBadge space={current} size={48} />}
+                  <View style={[s.grow, { gap: 5 }]}>
+                    <Text
+                      accessibilityRole="header"
+                      style={[
+                        s.title,
+                        s.serif,
+                        { fontSize: 25, lineHeight: 35 },
+                      ]}
+                    >
+                      {current?.name || "个人空间"}
+                    </Text>
+                    <View style={[s.row, { gap: 8 }]}>
+                      {current?.partnerName && (
+                        <View style={[s.row, { gap: 0 }]}>
+                          <Avatar label="我" tone="mint" size={27} />
+                          <Avatar
+                            label={current.partnerName}
+                            tone="sun"
+                            size={27}
+                          />
+                        </View>
+                      )}
+                      <Text style={[s.note, s.grow]}>
+                        {descriptor(current)}
+                      </Text>
+                    </View>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={"管理" + (current?.name || "个人空间")}
+                    onPress={() => manage(current)}
+                    disabled={spaces.loading}
+                    style={[
+                      s.row,
+                      { minHeight: 44, paddingHorizontal: 3, gap: 4 },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        s.body,
+                        s.bold,
+                        { color: c.primary, fontSize: 14 },
+                      ]}
+                    >
+                      管理
+                    </Text>
+                    <ChevronRight size={15} color={c.primary} />
+                  </Pressable>
+                </View>
+              </View>
+              {!!others.length && (
+                <View style={{ gap: 14, paddingTop: 9 }}>
+                  <SectionHeading>切换空间</SectionHeading>
+                  {others.map((item) => (
+                    <View key={item?.id ?? "personal"} style={s.row}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          "管理" +
+                          (item?.name || "个人空间") +
+                          "，" +
+                          descriptor(item)
+                        }
+                        style={[s.row, s.grow, { minHeight: 52 }]}
+                        onPress={() => manage(item)}
+                        disabled={spaces.loading}
+                      >
+                        <SpaceBadge space={item} size={44} />
+                        <View style={s.grow}>
+                          <View style={[s.row, { gap: 4 }]}>
+                            <Text
+                              style={[
+                                s.body,
+                                s.bold,
+                                { flexShrink: 1, fontSize: 16 },
+                              ]}
+                            >
+                              {item?.name || "个人空间"}
+                            </Text>
+                            <ChevronRight size={14} color={c.soft} />
+                          </View>
+                          <Text style={s.note}>{descriptor(item)}</Text>
+                        </View>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          "切换到" + (item?.name || "个人空间")
+                        }
+                        disabled={spaces.loading || busy}
+                        style={[
+                          s.center,
+                          {
+                            minHeight: 44,
+                            paddingHorizontal: 18,
+                            borderRadius: 24,
+                            backgroundColor: c.tint,
+                          },
+                        ]}
+                        onPress={() => spaces.select(item)}
+                      >
+                        <Text
+                          style={[
+                            s.body,
+                            s.bold,
+                            { color: c.primary, fontSize: 14 },
+                          ]}
+                        >
+                          切换
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ))}
+                </View>
+              )}
+              <View style={{ gap: 17, paddingTop: 14 }}>
+                <SectionHeading>和另一位家人一起</SectionHeading>
+                <View style={narrow ? { gap: 10 } : s.row}>
                   <Button
                     label="创建空间"
                     icon={Plus}
-                    style={s.grow}
+                    style={narrow ? undefined : s.grow}
                     onPress={() => setMode("create")}
                   />
                   <Button
                     quiet
                     label="输入邀请码"
-                    style={s.grow}
+                    icon={Ticket}
+                    style={narrow ? undefined : s.grow}
                     onPress={() => setMode("join")}
                   />
                 </View>
+                <View style={[s.row, { alignItems: "flex-start" }]}>
+                  <Info color={c.soft} size={16} style={{ marginTop: 3 }} />
+                  <Text style={[s.note, s.grow]}>
+                    每个共同空间限两人。新对话会存入当前空间。切换不会移动已有对话，点空间名称可管理自己的对话。
+                  </Text>
+                </View>
               </View>
-              <Text style={s.heading}>选择要管理的空间</Text>
-              <SpaceChooser spaces={spaces} onSelect={manage} />
             </>
           )}
           {mode === "join" && (
-            <View style={s.card}>
-              <Text style={s.heading}>我收到了邀请</Text>
+            <View style={{ gap: 14 }}>
+              <Text style={[s.heading, s.serif]}>我收到了邀请</Text>
               <Text style={s.note}>
                 先核对邀请人和空间名称，再决定是否加入。
               </Text>
               <TextInput
                 value={code}
                 placeholder="输入 16 位邀请码"
-                placeholderTextColor={c.soft}
+                accessibilityLabel="邀请码"
+                placeholderTextColor={c.placeholder}
                 onChangeText={setCode}
                 style={s.input}
                 autoCorrect={false}
@@ -666,7 +833,8 @@ export function SpacePanel({
               />
               <TextInput
                 placeholder="给这个空间起个名字"
-                placeholderTextColor={c.soft}
+                accessibilityLabel="空间名称"
+                placeholderTextColor={c.placeholder}
                 style={s.input}
                 value={name}
                 onChangeText={setName}
@@ -688,7 +856,9 @@ export function SpacePanel({
                 <View style={s.row}>
                   <SpaceBadge space={space} />
                   <View style={s.grow}>
-                    <Text style={s.heading}>{space?.name || "个人空间"}</Text>
+                    <Text style={[s.heading, s.serif]}>
+                      {space?.name || "个人空间"}
+                    </Text>
                     <Text style={s.note}>{descriptor(space)}</Text>
                   </View>
                   {space?.owner && (
@@ -713,7 +883,7 @@ export function SpacePanel({
               </View>
               {space?.owner && !space.partnerName && (
                 <View style={s.card}>
-                  <Text style={s.heading}>
+                  <Text style={[s.heading, s.serif]}>
                     {space.inviteExpiresAt ? "等待对方加入" : "邀请一位家人"}
                   </Text>
                   <Text style={s.note}>
@@ -777,7 +947,7 @@ export function SpacePanel({
               <View style={s.card}>
                 <View style={s.row}>
                   <UsersRound color={c.green} size={20} />
-                  <Text style={s.heading}>
+                  <Text style={[s.heading, s.serif]}>
                     我发起的对话 · {choices.length} 条
                   </Text>
                 </View>
@@ -803,7 +973,7 @@ export function SpacePanel({
           )}
           {(mode === "add" || mode === "move") && (
             <>
-              <Text style={s.heading}>
+              <Text style={[s.heading, s.serif]}>
                 {mode === "add" ? "移入" : "移出"}「{space?.name || "个人空间"}
                 」
               </Text>
@@ -817,7 +987,7 @@ export function SpacePanel({
                 />
               ) : (
                 <View style={s.card}>
-                  <Text style={s.heading}>移动到</Text>
+                  <Text style={[s.heading, s.serif]}>移动到</Text>
                   {!target && !spaces.items.length && (
                     <Text style={s.note}>请先创建或加入一个共同空间。</Text>
                   )}

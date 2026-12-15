@@ -10,8 +10,11 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { canCollapseDetails, transcriptRows } from "./transcript";
+import { SummaryNotes } from "./SummaryNotes";
+import { Playback, RecordingTitle } from "./Playback";
 import { TranscriptLine } from "./TranscriptLine";
 import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import {
@@ -21,10 +24,8 @@ import {
   CloudCheck,
   CloudUpload,
   Ear,
-  Pause,
-  Pencil,
+  Ellipsis,
   Play,
-  Trash2,
   UserRoundCheck,
 } from "lucide-react-native";
 import {
@@ -79,12 +80,6 @@ type Editor = {
   member: string | null;
   text: string;
 };
-const groups = [
-  ["views", "各自的心声"],
-  ["agreements", "一起说定的事"],
-  ["open", "留到下次再聊"],
-  ["actions", "接下来要做的事"],
-] as const;
 const tabs = ["回顾", "逐字稿", "发言人"] as const;
 
 export default function Review({
@@ -101,6 +96,10 @@ export default function Review({
   changed,
   settings,
 }: Props) {
+  const { width, height, fontScale } = useWindowDimensions();
+  const compact = width < 365 || fontScale > 1.15;
+  const scrollTitle = height / fontScale < 550;
+  const list = useRef<FlatList>(null);
   const [record, setRecord] = useState<Detail | null>(
     local ? localDetail(local) : null,
   );
@@ -115,7 +114,7 @@ export default function Review({
   const [expanded, setExpanded] = useState(false);
   const reading = tab === "逐字稿";
   const collapsible =
-    reading && !!record && canCollapseDetails(record, fallbackPrivate);
+    !!record && !local && canCollapseDetails(record, fallbackPrivate);
   const showDetails = !collapsible || expanded || moving;
   const [editor, setEditor] = useState<Editor | null>(null);
   const prompt = useScreenDialog(editor?.line.id, !!editor);
@@ -125,9 +124,13 @@ export default function Review({
   const audio = useAudioPlayerStatus(player);
   const [seek, setSeek] = useState<number | null>(null);
   const [limit, setLimit] = useState<number | null>(null);
-  const width = useRef(1);
+
   const path = "/api/conversations/" + id;
   const lines = record?.sentences ?? [];
+  const lineMap = useMemo(
+    () => new Map(lines.map((line) => [line.id, line])),
+    [lines],
+  );
   const speakers = useMemo(
     () => Array.from(new Set(lines.map((l) => l.speaker))),
     [lines],
@@ -446,54 +449,22 @@ export default function Review({
           <QuietLink label="重新加载" onPress={() => void load()} />
         </View>
       )}
-      {!record && !error && <ActivityIndicator color={c.warm} />}
+      {!record && !error && <ActivityIndicator color={c.primary} />}
       {record && (
         <>
-          {collapsible && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: showDetails }}
-              accessibilityHint={
-                readOnly
-                  ? "查看对话时间与详情"
-                  : "查看对话时间、移动空间或重做总结"
-              }
-              onPress={() => {
-                setExpanded(!showDetails);
-                setMoving(false);
-              }}
-              style={({ pressed }) => [
-                s.row,
-                { minHeight: 44, opacity: pressed ? 0.6 : 1 },
-              ]}
-            >
-              <Text
-                style={[
-                  s.note,
-                  s.grow,
-                  { color: record.spaceId ? c.green : c.soft },
-                ]}
-              >
-                {showDetails ? when(record.startedAt) : ownership(record)}
-              </Text>
-              <Text style={[s.note, s.bold, { color: c.warm }]}>
-                {showDetails ? "收起详情" : "详情"}
-              </Text>
-              {showDetails ? (
-                <ChevronUp size={16} color={c.warm} />
-              ) : (
-                <ChevronDown size={16} color={c.warm} />
-              )}
-            </Pressable>
+          {scrollTitle && !reading && (
+            <RecordingTitle
+              title={record.title}
+              startedAt={record.startedAt}
+              scope={collapsible ? ownership(record) : undefined}
+            />
           )}
           {showDetails && (
-            <>
+            <View style={{ gap: 10 }}>
               {reading && (
                 <View style={{ gap: 5 }}>
-                  <Text style={s.heading}>{record.title}</Text>
-                  {!collapsible && (
-                    <Text style={s.note}>{when(record.startedAt)}</Text>
-                  )}
+                  <Text style={[s.heading, s.serif]}>{record.title}</Text>
+                  <Text style={s.note}>{when(record.startedAt)}</Text>
                 </View>
               )}
               <View style={s.between}>
@@ -599,17 +570,25 @@ export default function Review({
                   )
                 )}
               </View>
-            </>
+              {collapsible && (
+                <QuietLink
+                  label="收起详情"
+                  onPress={() => {
+                    setExpanded(false);
+                    setMoving(false);
+                  }}
+                />
+              )}
+            </View>
           )}
           {!!lines.length && (
             <View
               style={[
                 s.row,
                 {
-                  backgroundColor: c.faint,
-                  borderRadius: 16,
-                  padding: 4,
-                  gap: 2,
+                  borderBottomWidth: 1,
+                  borderColor: c.line,
+                  gap: 0,
                 },
               ]}
             >
@@ -625,21 +604,32 @@ export default function Review({
                       s.center,
                       s.grow,
                       {
-                        backgroundColor: item === tab ? c.card : undefined,
-                        paddingVertical: 11,
-                        borderRadius: 13,
+                        minHeight: 48,
+                        paddingVertical: 10,
                       },
                     ]}
                   >
                     <Text
                       style={{
                         fontWeight: "600",
-                        color: item === tab ? c.ink : c.soft,
-                        fontSize: 14,
+                        color: item === tab ? c.primary : c.soft,
+                        fontSize: 15,
                       }}
                     >
                       {item}
                     </Text>
+                    {item === tab && (
+                      <View
+                        style={{
+                          position: "absolute",
+                          bottom: -1,
+                          width: 23,
+                          height: 3,
+                          borderRadius: 3,
+                          backgroundColor: c.primary,
+                        }}
+                      />
+                    )}
                   </Pressable>
                 ))}
             </View>
@@ -652,6 +642,7 @@ export default function Review({
                     s.row,
                     { padding: 14, backgroundColor: c.leaf, borderRadius: 16 },
                   ]}
+                  accessibilityRole="button"
                   onPress={() => setTab("发言人")}
                 >
                   <UserRoundCheck size={21} color={c.green} />
@@ -695,7 +686,7 @@ export default function Review({
                           <Text style={[s.note, s.bold, s.grow]}>
                             {person(line)}
                           </Text>
-                          <Play size={12} color={c.warm} fill={c.warm} />
+                          <Play size={12} color={c.primary} fill={c.primary} />
                           <Text style={[s.note, { color: c.warm }]}>
                             {clock(line.startMs / 1000)}
                           </Text>
@@ -707,56 +698,13 @@ export default function Review({
                 </View>
               ) : record.summary ? (
                 <>
-                  {groups.map(([key, label]) => (
-                    <View key={key} style={s.card}>
-                      <Text style={s.heading}>{label}</Text>
-                      {!record.summary?.[key].length && (
-                        <Text style={s.note}>这次没有明确提及。</Text>
-                      )}
-                      {record.summary?.[key].map((point, index) => (
-                        <View key={index} style={{ gap: 8 }}>
-                          <Text style={s.body}>{point.text}</Text>
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              gap: 7,
-                              flexWrap: "wrap",
-                            }}
-                          >
-                            {point.sentenceIds.map((ref, k) => {
-                              const l = lines.find((line) => line.id === ref);
-                              return l ? (
-                                <Pressable
-                                  key={k}
-                                  onPress={() => playLine(l)}
-                                  style={[
-                                    s.row,
-                                    {
-                                      paddingVertical: 6,
-                                      paddingHorizontal: 11,
-                                      gap: 5,
-                                      backgroundColor: c.light,
-                                      borderRadius: 15,
-                                    },
-                                  ]}
-                                >
-                                  <Play
-                                    size={11}
-                                    color={c.warm}
-                                    fill={c.warm}
-                                  />
-                                  <Text style={[s.note, { color: c.warm }]}>
-                                    {clock(l.startMs / 1000)}
-                                  </Text>
-                                </Pressable>
-                              ) : null;
-                            })}
-                          </View>
-                        </View>
-                      ))}
-                    </View>
-                  ))}
-                  <Text style={s.note}>由 AI 整理，请回听原话核对。</Text>
+                  <SummaryNotes
+                    key={record.updatedAt}
+                    summary={record.summary}
+                    lines={lineMap}
+                    person={person}
+                    listen={playLine}
+                  />
                 </>
               ) : (
                 <View style={[s.card, s.center, { paddingVertical: 30 }]}>
@@ -776,25 +724,57 @@ export default function Review({
             </>
           )}
           {tab === "逐字稿" && (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 8 }}
-            >
-              <Tag
-                active={!currentFilter}
-                label="全部"
-                onPress={() => setFilter("")}
-              />
-              {[...transcript.labels].map(([key, { name: label }]) => (
+            <View style={compact ? { gap: 3 } : [s.row, { gap: 5 }]}>
+              <ScrollView
+                style={compact ? { flexGrow: 0 } : s.grow}
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8 }}
+              >
                 <Tag
-                  key={key}
-                  label={label}
-                  active={key === currentFilter}
-                  onPress={() => setFilter(key)}
+                  active={!currentFilter}
+                  label="全部"
+                  onPress={() => setFilter("")}
                 />
-              ))}
-            </ScrollView>
+                {[...transcript.labels].map(([key, { name: label }]) => (
+                  <Tag
+                    key={key}
+                    label={label}
+                    active={key === currentFilter}
+                    onPress={() => setFilter(key)}
+                  />
+                ))}
+              </ScrollView>
+              {collapsible && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: showDetails }}
+                  accessibilityLabel={ownership(record) + "，对话详情"}
+                  onPress={() => {
+                    setExpanded(!showDetails);
+                    setMoving(false);
+                  }}
+                  style={[
+                    s.row,
+                    {
+                      gap: 3,
+                      maxWidth: compact ? "100%" : "36%",
+                      minHeight: 44,
+                    },
+                  ]}
+                >
+                  <Text numberOfLines={2} style={[s.note, { flexShrink: 1 }]}>
+                    {readOnly ? "只读 · " : ""}
+                    {record.spaceName || "个人空间"}
+                  </Text>
+                  {showDetails ? (
+                    <ChevronUp color={c.soft} size={15} />
+                  ) : (
+                    <ChevronDown color={c.soft} size={15} />
+                  )}
+                </Pressable>
+              )}
+            </View>
           )}
           {!readOnly && tab === "发言人" && (
             <>
@@ -820,7 +800,7 @@ export default function Review({
                       />
                     </View>
                     <Pressable onPress={() => playLine(sample)} style={s.row}>
-                      <Ear size={19} color={c.warm} />
+                      <Ear size={19} color={c.primary} />
                       <Text numberOfLines={3} style={[s.note, s.grow]}>
                         {sample.text}
                       </Text>
@@ -847,106 +827,67 @@ export default function Review({
         compactTitle={reading}
         right={
           record && !readOnly && !busy ? (
-            <IconButton icon={Trash2} label="删除对话" onPress={discard} />
+            <IconButton
+              icon={Ellipsis}
+              label="更多对话操作"
+              onPress={() => {
+                prompt("这次围炉", ownership(record, !!local), [
+                  ...(canMove(record)
+                    ? [
+                        {
+                          text: "移动空间",
+                          onPress: () => {
+                            void spaces.refresh();
+                            setExpanded(true);
+                            setMoving(true);
+                            list.current?.scrollToOffset({
+                              offset: 0,
+                              animated: false,
+                            });
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(record.summary && !updating
+                    ? [{ text: "重做总结", onPress: retry }]
+                    : []),
+                  { text: "删除对话", style: "destructive", onPress: discard },
+                  { text: "取消", style: "cancel" },
+                ]);
+              }}
+            />
           ) : undefined
         }
       />
       <View
         style={{
-          paddingHorizontal: 22,
-          paddingBottom: reading ? 4 : 17,
-          gap: 9,
+          paddingHorizontal: 24,
+          paddingBottom: showDetails ? 12 : 0,
+          gap: 11,
         }}
       >
-        {!reading && (
-          <>
-            <Text
-              numberOfLines={2}
-              style={[s.heading, { fontSize: 22, lineHeight: 31 }]}
-            >
-              {record?.title}
-            </Text>
-            {!!record && <Text style={s.note}>{when(record.startedAt)}</Text>}
-          </>
+        {!reading && !scrollTitle && record && (
+          <RecordingTitle
+            title={record.title}
+            startedAt={record.startedAt}
+            scope={collapsible ? ownership(record) : undefined}
+          />
         )}
-        <View
-          style={[
-            s.row,
-            { padding: 13, borderRadius: 21, backgroundColor: c.ink },
-          ]}
-        >
-          <Pressable
-            onPress={() => void listen()}
-            accessibilityLabel={audio.playing ? "暂停" : "回听"}
-            accessibilityRole="button"
-            style={[
-              s.center,
-              {
-                width: 43,
-                height: 43,
-                borderRadius: 24,
-                backgroundColor: c.light,
-              },
-            ]}
-          >
-            {audio.playing ? (
-              <Pause size={16} color={c.warm} fill={c.warm} />
-            ) : seek !== null ? (
-              <ActivityIndicator color={c.warm} />
-            ) : (
-              <Play size={16} color={c.warm} fill={c.warm} />
-            )}
-          </Pressable>
-          <View style={s.grow}>
-            <View style={s.between}>
-              <Text style={[s.time, { color: c.paper, fontSize: 12 }]}>
-                {clock(audio.currentTime)}
-              </Text>
-              <Text style={[s.time, { color: c.paper, fontSize: 12 }]}>
-                {clock(duration)}
-              </Text>
-            </View>
-            <Pressable
-              onLayout={(e) => (width.current = e.nativeEvent.layout.width)}
-              style={{ paddingVertical: 10 }}
-              onPress={(e) =>
-                void listen(
-                  Math.max(
-                    0,
-                    Math.min(1, e.nativeEvent.locationX / width.current),
-                  ) *
-                    duration *
-                    1000,
-                )
-              }
-            >
-              <View
-                pointerEvents="none"
-                style={{
-                  height: 4,
-                  borderRadius: 5,
-                  backgroundColor: "#6A5B50",
-                }}
-              >
-                <View
-                  style={{
-                    backgroundColor: "#FFA877",
-                    height: 4,
-                    borderRadius: 5,
-                    width: (100 *
-                      Math.min(1, audio.currentTime / (duration || 1)) +
-                      "%") as `${number}%`,
-                  }}
-                />
-              </View>
-            </Pressable>
-          </View>
-        </View>
+        <Playback
+          lines={local ? undefined : lines}
+          playing={audio.playing}
+          waiting={seek !== null}
+          position={audio.currentTime}
+          duration={duration}
+          toggle={() => void listen()}
+          seek={(seconds) => void listen(seconds * 1000)}
+        />
         {!!playError && (
           <Text style={[s.note, { color: c.warm }]}>{playError}</Text>
         )}
       </View>
       <FlatList
+        ref={list}
         data={reading ? visible : []}
         contentContainerStyle={[
           s.page,
@@ -976,7 +917,7 @@ export default function Review({
         <KeyboardAvoidingView
           style={[
             s.grow,
-            { justifyContent: "flex-end", backgroundColor: "#211A1366" },
+            { justifyContent: "flex-end", backgroundColor: c.scrim },
           ]}
           behavior="padding"
         >
