@@ -53,7 +53,7 @@ test("Harmony mobile exchange and durable upload receipts against real HTTP rout
   await migrate(db);
   const owner = randomUUID();
   await db.execute(
-    sql`INSERT INTO accounts(id,issuer,subject,name) VALUES(${owner},'mock',${owner},'林')`,
+    sql`INSERT INTO accounts(id,issuer,subject,name) VALUES(${owner},'https://sso.invalid',${owner},'林')`,
   );
   let token = "";
   for (const code of ["12345678", secret()]) {

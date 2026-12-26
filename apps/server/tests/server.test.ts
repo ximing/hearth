@@ -126,7 +126,7 @@ test("login, personal settings, upload, jobs, corrections, deletion and concurre
     other = randomUUID(),
     otherToken = secret();
   await db.execute(sql`insert into accounts(id,issuer,subject,name) values
-    (${owner},'issuer','a','Account One'),(${other},'issuer','b','Account Two')`);
+    (${owner},'https://sso.example.org/realms/example','a','Account One'),(${other},'https://sso.example.org/realms/example','b','Account Two')`);
   await db.execute(
     sql`insert into sessions(digest,owner,expires) values(${hash(otherToken)},${other},now()+interval '1 day')`,
   );

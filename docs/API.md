@@ -45,7 +45,7 @@ type Settings={version:string,modelSchemaVersion:1,modelProtocols:{id:Protocol,l
 ```
 - GET /health
 - Browser GET /api/auth/oidc/start?challenge=<hex SHA256(verifier)> (verifier random 32 bytes hex string) returns through /api/auth/oidc/callback. The callback returns to hearth://auth/callback?code=... or hearth://auth/callback?error=oidc_failed. Android, MiuiBrowser, HarmonyOS, OpenHarmony and ArkWeb user agents receive a return link plus an 8-digit fallback code. Other browsers redirect directly with a 43-character code. Only the originating app with the matching verifier can exchange this single-use code within 90 seconds.
-- When configured, `GET /api/auth/oidc/dedicated/start?challenge=…` and `/api/auth/oidc/dedicated/callback` use the Hearth-only identity provider and a single allowed subject. Browser cookies and authorization state are scoped to that provider. The same mobile exchange applies with a one-day session.
+- With `client=harmony` the browser always receives the return page regardless of its user agent. Only the configured issuer may redeem a code or use a session.
 - POST /api/auth/oidc/mobile-exchange {code,verifier} → {token:string,user:User}. GET /api/me → User. POST /api/logout → {ok:true}
 - PUT /api/me/photo {photo:string|null} → {photoId:string|null}
 - GET /api/me/photo and GET /api/members/:id/photo → {photoId:string,photo:string}. Owner only. Missing photos and other accounts’ member photos return 404. Each replacement generates a new UUID, including a re-upload of the same image. Personal and family photo bytes appear only in these two reads.

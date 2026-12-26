@@ -100,7 +100,7 @@ test("closure binds current account, preserves partner and persists cleanup acro
     other = secret(),
     second = secret();
   await db.execute(sql`INSERT INTO accounts(id,issuer,subject,name) VALUES
-    (${owner},'mock','one','甲'),(${partner},'mock','two','乙')`);
+    (${owner},'https://sso.invalid','one','甲'),(${partner},'https://sso.invalid','two','乙')`);
   await db.execute(sql`INSERT INTO sessions VALUES
     (${hash(token)},${owner},now()+interval '1 hour'),
     (${hash(second)},${owner},now()+interval '1 hour'),

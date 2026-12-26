@@ -308,7 +308,7 @@ test(
       id = randomUUID(),
       token = secret();
     await db.execute(
-      sql`INSERT INTO accounts(id,issuer,subject,name) VALUES(${owner},'mock','synthetic','demo')`,
+      sql`INSERT INTO accounts(id,issuer,subject,name) VALUES(${owner},'https://sso.invalid','synthetic','demo')`,
     );
     await db.execute(
       sql`INSERT INTO sessions(digest,owner,expires) VALUES(${hash(token)},${owner},now()+interval '1 hour')`,
