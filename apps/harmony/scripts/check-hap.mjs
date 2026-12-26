@@ -8,7 +8,7 @@ const hap = testing ? (process.argv[3] || 'entry/build/test/outputs/test/entry-t
 const read = file => execFileSync('unzip', ['-p', hap, file], { maxBuffer: 32 * 1024 * 1024 })
 const { app, module } = JSON.parse(read('module.json'))
 const expected = JSON.parse(readFileSync('AppScope/app.json5', 'utf8')).app
-assert.equal(app.bundleName, testing ? 'plus.aimo.hearth.test' : 'plus.aimo.hearth')
+assert.equal(app.bundleName, testing ? 'plus.aimo.hearthos.test' : 'plus.aimo.hearthos')
 if (testing) assert.equal(app.buildMode, 'debug')
 assert.equal(app.versionCode, expected.versionCode)
 assert.equal(app.versionName, expected.versionName)

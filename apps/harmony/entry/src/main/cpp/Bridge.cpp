@@ -186,7 +186,10 @@ napi_value init(napi_env env, napi_value module) {
         {"run", nullptr, run, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"status", nullptr, status, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, module, 2, descriptors);
+    if (napi_define_properties(env, module, sizeof(descriptors) / sizeof(descriptors[0]), descriptors) != napi_ok) {
+        napi_throw_error(env, nullptr, "无法注册录音模块。");
+        return nullptr;
+    }
     return module;
 }
 } // namespace

@@ -11,7 +11,7 @@ test('the local debug project has its own origin, package and callback without p
   const read = name => readFileSync(join(path, name), 'utf8')
   const json = name => JSON.parse(read(name))
   try {
-    assert.equal(json('AppScope/app.json5').app.bundleName, 'plus.aimo.hearth.test')
+    assert.equal(json('AppScope/app.json5').app.bundleName, 'plus.aimo.hearthos.test')
     assert.equal(json('AppScope/resources/base/element/string.json').string.find(s => s.name === 'app_name').value,
       '围炉测试')
     assert.deepEqual(json('build-profile.json5').app.signingConfigs, [])

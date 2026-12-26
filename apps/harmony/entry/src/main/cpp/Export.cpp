@@ -13,6 +13,13 @@
 
 namespace hearth {
 namespace {
+// A non-blocking input query can return AV_ERR_INVALID_VAL once the
+// synchronous AAC codec fills its initial buffers on real devices. Give
+// both stages a bounded wait and drain output before requesting more input.
+constexpr int64_t INPUT_WAIT_US = 5000;
+constexpr int64_t OUTPUT_WAIT_US = 500;
+constexpr int64_t DRAIN_WAIT_US = 3000;
+
 using Codec = std::unique_ptr<OH_AVCodec, decltype(&OH_AudioCodec_Destroy)>;
 using Format = std::unique_ptr<OH_AVFormat, decltype(&OH_AVFormat_Destroy)>;
 using Muxer = std::unique_ptr<OH_AVMuxer, decltype(&OH_AVMuxer_Destroy)>;
@@ -53,7 +60,7 @@ void decodeWindow(OH_AVDemuxer *demux, OH_AVFormat *audio, int64_t start, int64_
         uint32_t index = 0;
         bool pushed = false;
         if (!inputEnded) {
-            auto code = OH_AudioCodec_QueryInputBuffer(codec, &index, 0);
+            auto code = OH_AudioCodec_QueryInputBuffer(codec, &index, INPUT_WAIT_US);
             if (code != AV_ERR_TRY_AGAIN_LATER) {
                 check(code);
                 auto in = OH_AudioCodec_GetInputBuffer(codec, index);
@@ -78,7 +85,7 @@ void decodeWindow(OH_AVDemuxer *demux, OH_AVFormat *audio, int64_t start, int64_
                 pushed = true;
             }
         }
-        auto code = OH_AudioCodec_QueryOutputBuffer(codec, &index, pushed ? 0 : 3000);
+        auto code = OH_AudioCodec_QueryOutputBuffer(codec, &index, pushed ? OUTPUT_WAIT_US : DRAIN_WAIT_US);
         if (code == AV_ERR_TRY_AGAIN_LATER) continue;
         if (code == AV_ERR_STREAM_CHANGED) {
             Format info(OH_AudioCodec_GetOutputDescription(codec), OH_AVFormat_Destroy);
@@ -140,7 +147,7 @@ class Encoder {
     bool feed(Reader &reader) {
         if (inputEnded) return false;
         uint32_t index = 0;
-        auto code = OH_AudioCodec_QueryInputBuffer(codec.get(), &index, 0);
+        auto code = OH_AudioCodec_QueryInputBuffer(codec.get(), &index, INPUT_WAIT_US);
         if (code == AV_ERR_TRY_AGAIN_LATER) return false;
         check(code);
         auto input = OH_AudioCodec_GetInputBuffer(codec.get(), index);
@@ -215,7 +222,7 @@ public:
         auto last = steady_clock::now();
         while (!outputEnded) {
             bool pushed = feed(reader);
-            if (drain(pushed ? 0 : 3000) || pushed) last = steady_clock::now();
+            if (drain(pushed ? OUTPUT_WAIT_US : DRAIN_WAIT_US) || pushed) last = steady_clock::now();
             // Keep the last percent for closing and validating the finished file.
             percent.store(std::min<uint32_t>(99, uint64_t(produced) * 100 / expected), std::memory_order_relaxed);
             require(steady_clock::now() - last < seconds(15), CODEC_ERROR);

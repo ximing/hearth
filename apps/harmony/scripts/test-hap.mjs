@@ -37,8 +37,8 @@ export function prepareTestProject() {
     for (const product of config.app.products) delete product.signingConfig
     writeFileSync(join(project, 'build-profile.json5'), JSON.stringify(config, null, 2) + '\n')
     editJson(join(project, 'AppScope/app.json5'), ({ app }) => {
-      assert.equal(app.bundleName, 'plus.aimo.hearth')
-      app.bundleName = 'plus.aimo.hearth.test'
+      assert.equal(app.bundleName, 'plus.aimo.hearthos')
+      app.bundleName = 'plus.aimo.hearthos.test'
     })
     editJson(join(project, 'AppScope/resources/base/element/string.json'), ({ string }) => {
       string.find(row => row.name === 'app_name').value = '围炉测试'

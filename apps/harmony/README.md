@@ -29,7 +29,7 @@
 
 ## 构建与运行
 
-工程包名暂定为 `plus.aimo.hearth`，客户端版本 0.1.0，最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。本地命令使用 macOS DevEco Studio 的 SDK、JBR、Node、ohpm 和 Hvigor。安装位置不同时将 `DEVECO_HOME` 设为 DevEco Studio 的 Contents 目录。在本目录运行以下命令。
+鸿蒙应用在华为开发者中心的项目名为 `Hearth`，APP ID 为 `6917625479270115476`，包名为 `plus.aimo.hearthos`，客户端版本 0.1.0，最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。本地命令使用 macOS DevEco Studio 的 SDK、JBR、Node、ohpm 和 Hvigor。安装位置不同时将 `DEVECO_HOME` 设为 DevEco Studio 的 Contents 目录。在本目录运行以下命令。
 
 ```sh
 bash scripts/build.sh
@@ -44,8 +44,8 @@ node scripts/check-hap.mjs
 
 从 `apps/harmony` 运行 `node scripts/test-hap.mjs`。脚本在临时工程中替换包名、显示名、服务地址和浏览器回调，编译后检查接口地址、权限、回调和原生库。测试产物为 `entry/build/test/outputs/test/entry-test-unsigned.hap`。使用 `node scripts/test-hap.mjs --prepare-only` 保留临时工程，在 DevEco Studio 中单独配置测试签名。
 
-- 正式包 `plus.aimo.hearth` 使用 `https://hearth.aimo.plus` 和 `hearth://auth/callback`。
-- 测试包 `plus.aimo.hearth.test` 使用 `http://localhost:13210` 和 `hearth-test://auth/callback`，独立保存登录态、录音及偏好。
+- 正式包 `plus.aimo.hearthos` 使用 `https://hearth.aimo.plus` 和 `hearth://auth/callback`。
+- 测试包 `plus.aimo.hearthos.test` 使用 `http://localhost:13210` 和 `hearth-test://auth/callback`，独立保存登录态、录音及偏好。
 - 先按仓库根目录的测试环境说明配置隔离的服务端。在仓库根目录执行 `MOBILE_REDIRECT_URI=hearth-test://auth/callback bash scripts/test-server.sh`，从装有 SDK 的终端执行 `hdc rport tcp:13210 tcp:13210` 连接本机服务。使用测试账号和测试存储。
 
 ## 验证
