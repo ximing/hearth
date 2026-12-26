@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit'
 import { closeAccount, remember } from '../core/Privacy'
-import { Notice } from '../components/Notice'
+import { Notice, Registration } from '../components/Notice'
 import { api, message, RequestError } from '../core/Api'
 import { User, Member } from '../core/Model'
 import { Avatar, AvatarEditor } from '../components/Avatar'
@@ -467,6 +467,7 @@ export struct Settings {
         Image($r('app.media.mark')).width(68).height(68)
         Text('围炉').fontFamily('HearthSerif').fontSize(26).fontColor(ink)
         Note('HarmonyOS 版　0.1.0')
+        Registration()
       }.width('100%').padding(16)
     }
     Column() {

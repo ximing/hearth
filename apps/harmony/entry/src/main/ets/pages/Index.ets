@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit'
 import { cancelLogin, exchange, login, logout, message, pendingLogin, restore } from '../core/Api'
 import { User } from '../core/Model'
 import { Fold, Columns, returnCode } from '../core/Policy'
-import { Notice, titleFor } from '../components/Notice'
+import { Notice, Registration, titleFor } from '../components/Notice'
 import { accepted, remember } from '../core/Privacy'
 import { Home } from './Home'
 import { action, link, note, green, paper, ink, warm } from '../components/Style'
@@ -235,6 +235,7 @@ struct Index {
                 link('专用账号登录', () => this.authorize('', true))
               }.width('100%')
               this.links()
+              Registration()
             }.width('100%')
           }
         }.constraintSize({ maxWidth: 440 }).width('100%').padding({ left: 24, right: 24, top: 26, bottom: 26 })

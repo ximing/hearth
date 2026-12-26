@@ -53,6 +53,12 @@ node scripts/check-hap.mjs
 
 脚本调用 Hvigor 的 `assembleApp`，从完整包中取出 HAP，检查生产地址、权限、版本和原生库，再分别签名并用官方工具验签，逐字节核对 Profile。每次成功都会输出 `artifacts/harmony/releases/<版本>-<构建号>-<摘要前12位>/`，包含已签名 APP、HAP 与 SHA256SUMS。提交应用市场使用 APP。新构建要递增 AppScope 中的 versionCode，并保留历史文件以便核对。
 
+### 大陆发布前核对
+
+取得围炉本身的 APP 备案号后，将工信部备案结果中的完整号码写入 [Registration.ts](entry/src/main/ets/core/Registration.ts) 的 `appRegistration`，递增构建号后重新打包。留空时界面不显示编号，也不会自动请求查询网站。格式检查只能拦截误填的网站号或小程序号，最终以备案结果为准。
+
+在启动页和「我的 → 关于围炉」核对编号，点编号下方的「工信部备案查询」应在浏览器打开 [备案系统](https://beian.miit.gov.cn/)。打开失败时可长按复制网址。应用包的 SHA-256、证书指纹与备案号用途各异，须分开核对。[工信部通知第八项](https://www.miit.gov.cn/zwgk/zcwj/wjfb/tz/art/2023/art_920db564162e4312916a01bed6540ad8.html)说明了编号和链接的展示要求。
+
 ### 独立测试包
 
 从 `apps/harmony` 运行 `node scripts/test-hap.mjs`。脚本在临时工程中替换包名、显示名、服务地址和浏览器回调，编译后检查接口地址、权限、回调和原生库。测试产物为 `entry/build/test/outputs/test/entry-test-unsigned.hap`。使用 `node scripts/test-hap.mjs --prepare-only` 保留临时工程，在 DevEco Studio 中单独配置测试签名。
@@ -72,13 +78,16 @@ HEARTH_MIC_LONG_TEST=1 HEARTH_LONG_TEST=1 bash tests/recording.sh
 node scripts/preview.mjs login /tmp/login.jpg 360x780 1024x720
 node scripts/preview.mjs home /tmp/home.jpg 320x640 360x780 1280x800
 node scripts/preview.mjs timer /tmp/timer.jpg 360x780
-node scripts/preview.mjs paused /tmp/paused.jpg 320x640 840x780
+node scripts/preview.mjs paused /tmp/paused.jpg 280x300 568x320 600x520 320x640 840x780
+node scripts/preview.mjs recording /tmp/recording.jpg 280x300 568x320 600x520 840x780
 node scripts/preview.mjs resize /tmp/fold.jpg
 node scripts/preview.mjs tabletop /tmp/tabletop.jpg 440x840
 node scripts/preview.mjs trifold /tmp/trifold.jpg 1180x780
 node scripts/preview.mjs review /tmp/review.jpg 360x780 840x780 1280x800
 node scripts/preview.mjs transcript /tmp/transcript.jpg 1280x800
 ```
+
+录音页将暂停、继续、结束保存和重试保存放在滚动区外。检查横屏和短分屏时，应在首屏看到录音状态和两个操作按钮。`recording` 模拟距五小时上限一秒，`paused` 模拟离开前台后返回，二者都不使用真实麦克风。
 
 预览器只修改临时工程，替换网络、账号和录音模块。`resize` 只在第一次进入时填入「周六去湖边散步」并选两位成员。依次检查 360、840、600、360 vp 下草稿和选人是否保留。窄窗旁的空白是预览器画布。横向和三折屏预览使用固定的模拟折痕，需另行在实体设备校验折痕坐标。
 

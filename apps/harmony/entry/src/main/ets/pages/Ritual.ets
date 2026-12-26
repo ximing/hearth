@@ -36,6 +36,8 @@ export struct Ritual {
   @State private levels: number[] = ticks.map(() => 0)
   @State private reminder: boolean = true
   @State private minutes: number = 0
+  @State private compact: boolean = false
+  @State private shallow: boolean = false
   @State private busy: boolean = false
   private end: number = Date.now() + 600000
   private timer: number = -1
@@ -298,13 +300,24 @@ export struct Ritual {
     })
   }
 
+  private statusLabel(): string {
+    if (this.phase === 'paused') return '已暂停'
+    if (this.phase === 'recording') return this.minutes ? '已聊 ' + this.minutes + ' 分钟' : '正在录音'
+    if (this.phase === 'retry') return '原声仍在本机'
+    if (this.phase === 'saving') return '正在保存原声'
+    if (this.phase === 'starting') return '准备麦克风'
+    return this.phase === 'waiting' ? '静心时刻 · 不录音' : '可以开聊了'
+  }
+
   @Builder meter() {
-    Row({ space: 3 }) {
-      ForEach(ticks, (i: number) => {
-        Column().layoutWeight(1).height(3 + 67 * (this.levels[i] || 0)).borderRadius(3)
-          .backgroundColor(this.phase === 'paused' ? soft : green)
-      }, (i: number) => i.toString())
-    }.height(76).width('100%').constraintSize({ maxWidth: 360 })
+    if (!this.shallow) {
+      Row({ space: 3 }) {
+        ForEach(ticks, (i: number) => {
+          Column().layoutWeight(1).height(3 + (this.compact ? 34 : 67) * (this.levels[i] || 0)).borderRadius(3)
+            .backgroundColor(this.phase === 'paused' ? soft : green)
+        }, (i: number) => i.toString())
+      }.height(this.compact ? 42 : 76).width('100%').constraintSize({ maxWidth: 360 })
+    }
     note('本机已保存至 ' + clock(this.saved / 1000))
     Row({ space: 12 }) {
       note('每 10 分钟提示音')
@@ -315,6 +328,9 @@ export struct Ritual {
         }
       })
     }
+  }
+
+  @Builder controls() {
     if (this.phase === 'retry') { action('重试保存', () => this.finish()) }
     else {
       Row({ space: 12 }) {
@@ -327,34 +343,56 @@ export struct Ritual {
   }
 
   build() {
-    Scroll() {
-      Column({ space: 17 }) {
-        heading(this.draft.title)
-        note(this.draft.spaceName || '个人空间 · 仅自己可见')
-        if (!this.row) {
-          Image($r('app.media.ritual')).height(140).width('100%').borderRadius(20).objectFit(ImageFit.Cover)
-        }
-        Text(this.row ? this.phase === 'paused' ? '已暂停' : this.phase === 'recording' ?
-          this.minutes ? '已聊 ' + this.minutes + ' 分钟' : '正在录音' : this.phase === 'starting' ? '准备麦克风' : '保存原声' :
-          this.phase === 'waiting' ? '静心时刻 · 不录音' : '可以开聊了').fontColor(green).fontSize(17)
-        Text(clock(this.row ? this.elapsed / 1000 : this.seconds)).fontSize(58).fontWeight(FontWeight.Lighter)
-          .fontColor(ink).fontFamily('monospace').maxLines(1).minFontSize(30).maxFontSize(58)
-        if (this.warning) { note(this.warning, warm) }
-        if (this.row) { this.meter() }
-        else {
-          if (this.phase === 'waiting') {
-            note('今天，最想让对方听见哪句话？')
-            note(this.automatic ? '提醒音结束后将自动录音。' : '到时请大家确认后再录音。')
-            action('已想好，提前开聊', () => { this.automatic = false; this.phase = 'ready'; this.seconds = 0 }, true, true)
-          } else if (this.phase === 'ready') {
-            note(this.notice)
-            if (this.denied) { link('去设置麦克风权限', () => this.requestSettings()) }
-            action('大家已同意，开始录音', () => this.record(), !this.busy)
-          } else { note(this.phase === 'ringing' ? '时间到了' : '正在准备麦克风') }
-          link('取消本次围炉', () => this.leave())
-        }
-        note('请保持应用在前台。离开后需手动确认。')
-      }.constraintSize({ maxWidth: 530 }).width('100%').padding(24)
+    Column() {
+      Scroll() {
+        Column({ space: this.compact ? 9 : 17 }) {
+          if (this.shallow && this.row) {
+            Row({ space: 10 }) {
+              Text(this.statusLabel()).fontSize(16).fontColor(green)
+              Text(clock(this.elapsed / 1000)).fontFamily('monospace').fontSize(28).fontColor(ink)
+            }
+            note(this.draft.spaceName || '个人空间 · 仅自己可见')
+          } else {
+            heading(this.draft.title)
+            note(this.draft.spaceName || '个人空间 · 仅自己可见')
+            if (!this.row && !this.compact) {
+              Image($r('app.media.ritual')).height(140).width('100%').borderRadius(20).objectFit(ImageFit.Cover)
+            }
+            Text(this.statusLabel()).fontColor(green).fontSize(17)
+            Text(clock(this.row ? this.elapsed / 1000 : this.seconds)).fontSize(this.compact ? 44 : 58).fontWeight(FontWeight.Lighter)
+              .fontColor(ink).fontFamily('monospace').maxLines(1).minFontSize(30).maxFontSize(this.compact ? 44 : 58)
+          }
+          if (this.warning) { note(this.warning, warm) }
+          if (this.row) {
+            this.meter()
+            if (this.shallow) { note(this.draft.title) }
+          } else {
+            if (this.phase === 'waiting') {
+              note('今天，最想让对方听见哪句话？')
+              note(this.automatic ? '提醒音结束后将自动录音。' : '到时请大家确认后再录音。')
+              action('已想好，提前开聊', () => { this.automatic = false; this.phase = 'ready'; this.seconds = 0 }, true, true)
+            } else if (this.phase === 'ready') {
+              note(this.notice)
+              if (this.denied) { link('去设置麦克风权限', () => this.requestSettings()) }
+              action('大家已同意，开始录音', () => this.record(), !this.busy)
+            } else { note(this.phase === 'ringing' ? '时间到了' : '正在准备麦克风') }
+            link('取消本次围炉', () => this.leave())
+          }
+          if (!this.row) { note('请保持应用在前台。离开后需手动确认。') }
+        }.constraintSize({ maxWidth: 530 }).width('100%')
+          .padding({ left: 20, right: 20, top: this.compact ? 12 : 24, bottom: 12 })
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+      if (this.row) {
+        Column({ space: 8 }) {
+          this.controls()
+          if (!this.compact) { note('请保持应用在前台。离开后需手动确认。') }
+        }.constraintSize({ maxWidth: 530 }).width('100%')
+          .padding({ left: 20, right: 20, top: 8, bottom: this.compact ? 12 : 20 })
+      }
     }.width('100%').height('100%')
+      .onAreaChange((_old: Area, area: Area) => {
+        this.compact = Number(area.height) < 560
+        this.shallow = Number(area.height) < 360
+      })
   }
 }

@@ -1,5 +1,35 @@
 import { contact, privacy, revision, support, terms } from '../core/Notices'
-import { green, ink, soft, warm, mint, note } from './Style'
+import { common } from '@kit.AbilityKit'
+import { appRegistration, registrySite, validRegistration } from '../core/Registration'
+import { green, ink, soft, warm, mint, note, link } from './Style'
+
+@Component
+export struct Registration {
+  @State private fallback: boolean = false
+
+  private async visit(): Promise<void> {
+    try {
+      const host = this.getUIContext().getHostContext() as common.UIAbilityContext
+      await host.openLink(registrySite, { appLinkingOnly: false })
+      this.fallback = false
+    } catch {
+      this.fallback = true
+    }
+  }
+
+  build() {
+    if (validRegistration(appRegistration)) {
+      Column() {
+        Text(appRegistration).fontColor(ink).fontSize(14).copyOption(CopyOptions.LocalDevice)
+        link('工信部备案查询 ↗', () => this.visit())
+        if (this.fallback) {
+          note('浏览器未打开，请长按复制下方网址。', warm)
+          Text(registrySite).fontSize(14).fontColor(green).copyOption(CopyOptions.LocalDevice)
+        }
+      }.width('100%')
+    }
+  }
+}
 
 export function titleFor(page: string): string {
   if (page === 'privacy') return '隐私政策'

@@ -46,8 +46,8 @@ function edit(file, pattern, next) {
 }
 
 export function seed(folder, screen) {
-  assert.ok(['app', 'login', 'consent', 'privacy', 'intro', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'tabletop', 'trifold'].includes(screen),
-    'Expected login, home, history, review, transcript, setup, resize, timer, paused, tabletop or trifold')
+  assert.ok(['app', 'login', 'consent', 'privacy', 'intro', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'recording', 'tabletop', 'trifold'].includes(screen),
+    'Expected login, home, history, review, transcript, setup, resize, timer, paused, recording, tabletop or trifold')
   const path = name => join(folder, 'entry/src/main/ets', name)
   const guest = ['app', 'login', 'consent', 'privacy', 'intro'].includes(screen)
   edit(path('pages/Index.ets'), 'this.consent = accepted(this.getUIContext().getHostContext() as common.UIAbilityContext)',
@@ -102,7 +102,7 @@ export function logout(expired: boolean): void {}
 `)
 
   const home = path('pages/Home.ets')
-  const ritual = ['timer', 'paused'].includes(screen)
+  const ritual = ['timer', 'paused', 'recording'].includes(screen)
   const setup = ['setup', 'resize', 'tabletop', 'trifold'].includes(screen)
   const review = screen === 'review' || screen === 'transcript'
   edit(home, '@Component\nexport struct Home', 'let opened = false\n\n@Component\nexport struct Home')
@@ -132,7 +132,11 @@ export function logout(expired: boolean): void {}
       this.phase = 'paused'
       this.saved = 650000
       this.elapsed = 650000
-      this.warning = '已离开前台，录音暂停。请确认后继续。'` : ''}
+      this.warning = '已离开前台，录音暂停。请确认后继续。'` : screen === 'recording' ? `this.row = JSON.parse('{"id":"one","title":"周六去湖边散步"}') as RecordItem
+      this.phase = 'recording'
+      this.elapsed = 17999000
+      this.saved = 17998000
+      this.levels = ticks.map((i: number) => 0.2 + Math.abs(Math.sin(i)) * 0.7)` : ''}
     }`)
   }
   if (screen === 'transcript') {
