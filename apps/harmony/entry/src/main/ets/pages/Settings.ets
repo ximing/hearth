@@ -389,7 +389,7 @@ export struct Settings {
       Column({ space: 6 }) {
         Text(this.user.name || '我的围炉').fontSize(25).fontFamily('HearthSerif').fontWeight(FontWeight.Bold)
           .fontColor(ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.user.email || '统一账号已登录').fontSize(13).fontColor(soft)
+        Text(this.user.email || '围炉账号已登录').fontSize(13).fontColor(soft)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (this.panelWidth >= 380) {
         Image($r('app.media.flower')).width(92).height(106).objectFit(ImageFit.Contain)

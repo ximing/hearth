@@ -5,7 +5,7 @@ import { revision } from './Notices'
 import { reminderKey } from './Reminder'
 import { api, assertOwner, RequestError } from './Api'
 
-const consentKey = 'accepted-notice'
+const consentKey = 'accepted-notice-v2'
 interface CloseRequest { accountId: string; confirmation: string }
 interface CloseResult { closed: boolean }
 

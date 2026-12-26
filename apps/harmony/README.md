@@ -25,11 +25,11 @@
 | 对话回顾 | 按日期或话题搜索，筛选当前或全部空间。回听原声、拖动进度、前后跳转 10 秒、按发言人筛选逐字稿、定位总结依据。可从回顾直达家庭成员、听悟和总结模型设置。发起人可改话题、关联发言人、纠正单句、重试转写或总结、移动与删除。对方只读。 |
 | 我的 | 账号和家人头像可从相册选取、缩放、拖动裁剪、重选、重置和移除。头像上传失败后可直接重试。家庭档案与空间成员独立。可配置、测试个人听悟及总结服务，维护供应商、模型路由、协议和动态参数。 |
 
-客户端默认连接 `https://hearth.aimo.plus`，使用现有 [HTTP API](../../docs/API.md)。服务端 [return-page.ts](../server/src/return-page.ts) 和 [auth.ts](../server/src/auth.ts) 的更新需要发布后，识别为 HarmonyOS、OpenHarmony 或 ArkWeb 的浏览器才会获得手动返回页和 8 位备用码。旧服务端仍依赖系统浏览器直接跳转。模型与听悟凭据由账号自行填写，照片不发送给模型。
+客户端默认连接 `https://hearth.aimo.plus`，使用现有 [HTTP API](../../docs/API.md)。服务端 [return-page.ts](../server/src/return-page.ts) 和 [auth.ts](../server/src/auth.ts) 为识别到的 HarmonyOS、OpenHarmony 或 ArkWeb 浏览器提供手动返回页和 8 位备用码。旧服务端仍依赖系统浏览器直接跳转。模型与听悟凭据由账号自行填写，照片不发送给模型。
 
 ## 构建与运行
 
-鸿蒙应用在华为开发者中心的项目名为 `Hearth`，APP ID 为 `6917625479270115476`，包名为 `plus.aimo.hearthos`，客户端版本 0.1.0，最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。本地命令使用 macOS DevEco Studio 的 SDK、JBR、Node、ohpm 和 Hvigor。安装位置不同时将 `DEVECO_HOME` 设为 DevEco Studio 的 Contents 目录。在本目录运行以下命令。
+鸿蒙应用在华为开发者中心的项目名为 `Hearth`，APP ID 为 `6917625479270115476`，包名为 `plus.aimo.hearthos`，客户端版本 0.1.0（101），最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。本地命令使用 macOS DevEco Studio 的 SDK、JBR、Node、ohpm 和 Hvigor。安装位置不同时将 `DEVECO_HOME` 设为 DevEco Studio 的 Contents 目录。在本目录运行以下命令。
 
 ```sh
 bash scripts/build.sh
@@ -39,6 +39,19 @@ node scripts/check-hap.mjs
 ```
 
 默认产物为 `entry/build/default/outputs/default/entry-default-unsigned.hap`。两种构建会覆盖同名文件。默认构建不带签名，不能直接安装。调试时在 DevEco Studio 的 Project Structure → Signing Configs 配置与包名和设备匹配的签名，再运行 entry。发布需要独立签名。证书、密钥、口令、描述文件和本机路径请勿提交。
+
+### 发布签名
+
+从本目录执行 `bash scripts/release.sh`。签名材料放在仓库外，默认目录为 `~/.config/hearth/harmony-release/`，可用 `HEARTH_SIGNING_DIR` 指定。目录权限设为 0700，文件权限设为 0600。
+
+| 输入文件 | 用途 |
+| --- | --- |
+| `hearth-release.p12` | 发布密钥库，别名为 `hearth-release` |
+| `.p12-pass` | 密钥库与私钥共用的本地口令。由 Java 在进程内读取 |
+| `hearth-release-chain.cer` | 发布证书和完整签发链 |
+| `HearthHarmonyRelease.p7b` | 与包名和发布证书匹配的发布 Profile |
+
+脚本调用 Hvigor 的 `assembleApp`，从完整包中取出 HAP，检查生产地址、权限、版本和原生库，再分别签名并用官方工具验签，逐字节核对 Profile。每次成功都会输出 `artifacts/harmony/releases/<版本>-<构建号>-<摘要前12位>/`，包含已签名 APP、HAP 与 SHA256SUMS。提交应用市场使用 APP。新构建要递增 AppScope 中的 versionCode，并保留历史文件以便核对。
 
 ### 独立测试包
 
@@ -79,6 +92,8 @@ node scripts/preview.mjs transcript /tmp/transcript.jpg 1280x800
 - 两个测试账号验证共享访问、撤销与只读，核对相册裁剪、云端回听、听悟转写与模型总结。须先取得所有参与者同意。
 
 ## 隐私选择与数据清理
+
+普通用户选择「使用统一账号登录」。仅受邀用户使用「专用账号登录」，访问独立登录域。两个入口都要完成同意、浏览器登录和一次性凭据兑换，详见[服务端说明](../server/README.md#专用账号)。
 
 登录前可以浏览介绍、隐私政策、用户协议与帮助，不依赖网络。接受当前版本后才恢复会话或拉起浏览器。「我的 → 隐私与账号」提供撤回同意和注销围炉账号两个独立入口。撤回同意会退出本机，保留未上传录音和云端记录。注销会结束所有围炉会话，清空本人数据并解散相关共同空间，不会注销统一身份。具体限制见 [接口说明](../../docs/API.md#公开说明与注销)。
 

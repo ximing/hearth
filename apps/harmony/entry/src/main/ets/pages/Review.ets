@@ -520,7 +520,7 @@ export struct Review {
       }
       if (this.item!.summary && this.item!.reviewMode === 'excerpts') {
         Text('原话摘录').fontSize(20).fontWeight(FontWeight.Bold).fontColor(ink)
-        this.note('点选一句，回听当时的声音。摘录中的建议还需要大家一起确认。')
+        this.note('摘自自动转写的逐字稿，点选一句回听原声。摘录中的建议还需要大家一起确认。')
         ForEach(this.item!.summary!.views, (point: Point) => {
           ForEach(this.transcript.citations(point.sentenceIds.slice(0, 1)), (row: TranscriptRow) => {
             this.quote(row)
@@ -568,6 +568,7 @@ export struct Review {
 
   @Builder
   private filters() {
+    this.note('自动转写，可能包含人工纠正。点句子核对原声。')
     Scroll() {
       Row({ space: 8 }) {
         this.voiceChip('', '全部')

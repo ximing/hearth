@@ -155,13 +155,19 @@ export function cancelLogin(): void {
   clear('verifier')
 }
 
-export async function login(context: common.UIAbilityContext): Promise<void> {
+export async function login(context: common.UIAbilityContext, dedicated: boolean = false): Promise<void> {
   const verifier = hex((await cryptoFramework.createRandom().generateRandom(32)).data)
   const digest = cryptoFramework.createMd('SHA256')
   await digest.update({ data: new util.TextEncoder().encodeInto(verifier) })
   const challenge = hex((await digest.digest()).data)
   save('verifier', verifier)
-  await context.openLink(origin + '/api/auth/oidc/start?challenge=' + challenge, { appLinkingOnly: false })
+  const start = dedicated ? '/api/auth/oidc/dedicated/start' : '/api/auth/oidc/start'
+  try {
+    await context.openLink(origin + start + '?challenge=' + challenge, { appLinkingOnly: false })
+  } catch {
+    cancelLogin()
+    throw new RequestError(0, '无法打开登录页，请检查浏览器后重试。')
+  }
 }
 
 export async function exchange(code: string): Promise<User> {

@@ -15,6 +15,7 @@ struct Index {
   @State private page: string = ''
   @State private consent: boolean = false
   private from: string = ''
+  private dedicated: boolean = false
   private reader: Scroller = new Scroller()
   @State user: User | null = null
   @State pin: string = ''
@@ -71,7 +72,7 @@ struct Index {
       return
     } finally { this.busy = false }
     this.resume()
-    if (!this.user && !this.pending) this.authorize('')
+    if (!this.user && !this.pending) this.authorize('', this.dedicated)
   }
 
   onBackPress(): boolean {
@@ -100,14 +101,18 @@ struct Index {
     else this.warning = '登录未完成，请重新授权。'
   }
 
-  private async authorize(code: string): Promise<void> {
+  private async authorize(code: string, dedicated: boolean = false): Promise<void> {
     if (this.busy) return
-    if (!this.consent) { this.read('consent'); return }
+    if (!this.consent) {
+      this.dedicated = dedicated
+      this.read('consent')
+      return
+    }
     this.busy = true
     this.warning = ''
     try {
       if (!code) {
-        await login(this.getUIContext().getHostContext() as common.UIAbilityContext)
+        await login(this.getUIContext().getHostContext() as common.UIAbilityContext, dedicated)
         this.pending = true
       } else {
         this.user = await exchange(code)
@@ -117,7 +122,7 @@ struct Index {
         this.pin = ''
       }
     } catch (e) {
-      this.warning = code ? '登录码无效、已过期或无法连接，请重新登录。' : '无法打开统一登录，请检查浏览器后重试。'
+      this.warning = code ? '登录码无效、已过期或无法连接，请重新登录。' : '无法打开登录页，请检查浏览器后重试。'
     } finally {
       this.busy = false
       this.consume()
@@ -225,7 +230,10 @@ struct Index {
           } else {
             action(this.busy ? '正在打开浏览器…' : '使用统一账号登录', () => this.authorize(''), !this.busy)
             Column({ space: 1 }) {
-              link('先了解围炉', () => this.read('intro'))
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
+                link('先了解围炉', () => this.read('intro'))
+                link('专用账号登录', () => this.authorize('', true))
+              }.width('100%')
               this.links()
             }.width('100%')
           }
