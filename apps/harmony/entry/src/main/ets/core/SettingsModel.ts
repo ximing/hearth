@@ -1,7 +1,7 @@
 // Keep the wire format here so the UI only works with a single selected model.
 // Both schema v1 and the earlier temperature-only endpoint accept this editor.
 export interface Route { providerId: string; model: string }
-export interface Protocol { id: string; label: string }
+export type Protocol = SelectItem
 export interface Capability { protocol: string; temperature: boolean }
 export interface Parameter { temperature?: number }
 export type Options = Record<string, number | string>
@@ -51,6 +51,53 @@ export interface Field {
   visibleWhen?: Condition[]
   conflictsWith?: string[]
 }
+export interface SelectItem { id: string; label: string; detail?: string }
+export interface SelectList { title: string; selected: string; items: SelectItem[] }
+
+// The RN chooser counts the automatic/default entry towards the ten visible items.
+export function searchable(count: number): boolean {
+  return count > 10
+}
+
+export function filterOptions(items: SelectItem[], input: string): SelectItem[] {
+  const query = input.trim().toLowerCase()
+  return query ? items.filter(item => (item.label + ' ' + item.id).toLowerCase().includes(query)) : items
+}
+
+export function enumOptions(field: Field): SelectItem[] {
+  return [''].concat(field.values || []).map((id: string): SelectItem => {
+    const label = labelOf(field, id)
+    return { id, label, detail: label !== id ? id : '' }
+  })
+}
+
+export function modelOptions(models: string[], active: string): SelectItem[] {
+  return models.map((id: string): SelectItem => ({ id, label: id, detail: id === active ? '正在使用' : '' }))
+}
+
+export interface RouteGroup { id: string; label: string; models: string[] }
+
+// Keep each choice with its own provider even when model names are identical.
+export function routeGroups(providers: Provider[], input: string): RouteGroup[] {
+  const query = input.trim().toLowerCase()
+  const results: RouteGroup[] = []
+  for (const p of providers) {
+    const models = p.models.filter(model => !query || (p.label + ' ' + model).toLowerCase().includes(query))
+    if (models.length) results.push({ id: p.id, label: p.label, models })
+  }
+  return results
+}
+
+export function protocolOptions(protocols: Protocol[], selected: string, resolved: string): SelectItem[] {
+  return protocols.map((p: Protocol): SelectItem => ({
+    id: p.id, label: p.id === 'auto' && selected === 'auto' && resolved ? p.label + ' · ' + resolved : p.label
+  }))
+}
+
+export function changedSelection(list: SelectList, id?: string): boolean {
+  return id !== undefined && id !== list.selected && list.items.some(item => item.id === id)
+}
+
 export interface Schema {
   protocol: string
   allowedProtocols: string[]

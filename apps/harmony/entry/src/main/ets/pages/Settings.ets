@@ -7,7 +7,8 @@ import { Avatar, AvatarEditor } from '../components/Avatar'
 import {
   SettingsData, Route, Protocol, Provider, Field, Schema, SchemaRequest, Draft, Evaluation,
   draftFrom, providerInput, savedDraft, legacySchema, validSchema, optionPatch, fieldHint,
-  editField, evaluate, visible, valueOf, labelOf, changed
+  editField, evaluate, visible, valueOf, labelOf, changed, SelectItem, SelectList, searchable, modelOptions,
+  enumOptions, filterOptions, changedSelection, protocolOptions, RouteGroup, routeGroups
 } from '../core/SettingsModel'
 
 interface PhotoInput { photo: string | null }
@@ -76,6 +77,10 @@ export struct Settings {
   @State private model: string = ''
   @State private draft: Draft = draftFrom()
   @State private schema: Schema | undefined = undefined
+  @State private picker: SelectList | undefined = undefined
+  @State private optionQuery: string = ''
+  private applySelection?: (value: string) => void
+  private optionScroller: Scroller = new Scroller()
   private scroller: Scroller = new Scroller()
   private alive: boolean = true
 
@@ -93,6 +98,7 @@ export struct Settings {
 
   aboutToDisappear(): void {
     this.alive = false
+    this.applySelection = undefined
     this.setGuard((proceed: () => void) => proceed())
     this.clearSecrets()
   }
@@ -104,9 +110,11 @@ export struct Settings {
   }
 
   private navigate(page: string): void {
+    this.finishPicker()
     this.clearSecrets()
     if (['terms', 'privacy', 'support'].includes(page)) this.noticeParent = this.section
     this.phrase = ''
+    this.optionQuery = ''
     this.section = page
     this.error = ''
     this.personPhoto = undefined
@@ -117,6 +125,7 @@ export struct Settings {
   private handleBack(): boolean {
     if (!this.alive) return false
     if (this.busy) return true
+    if (this.picker) { this.finishPicker(); return true }
     if (this.section === 'mine' || this.section === this.initialSection) return false
     if (this.section === 'parameters') this.leaveDraft(() => this.navigate('ai'))
     else if (this.section === 'provider' || this.section === 'route') this.navigate('ai')
@@ -619,16 +628,33 @@ export struct Settings {
     Note('总结只发送必要的转写文本和发言人代号。服务费用由你选择的供应商收取。')
   }
 
+  private routeCount(): number {
+    let count = 0
+    for (const provider of this.config?.providers || []) count += provider.models.length
+    return count
+  }
+
+  private routes(): RouteGroup[] {
+    return routeGroups(this.config?.providers || [], this.optionQuery)
+  }
+
   @Builder
   private routePanel() {
-    ForEach(this.config?.providers || [], (p: Provider) => {
+    if (searchable(this.routeCount())) {
+      Search({ value: this.optionQuery, placeholder: '搜索供应商或模型' }).height(44).backgroundColor(Color.White)
+        .accessibilityText('搜索供应商或模型').onChange((v: string) => { this.optionQuery = v })
+    }
+    if (!this.routes().length) {
+      Note('没有匹配的模型')
+    }
+    ForEach(this.routes(), (p: RouteGroup) => {
       Text(p.label).fontSize(16).fontWeight(FontWeight.Medium).fontColor(green)
       Column() {
         ForEach(p.models, (model: string) => {
           OptionRow({ label: model, checked: this.selected(p.id, model), tap: () => this.chooseRoute(p.id, model) })
         })
       }.settingsPanel()
-    }, (p: Provider) => p.id + this.config?.version)
+    })
   }
 
   @Builder
@@ -660,6 +686,67 @@ export struct Settings {
     }
   }
 
+  private openPicker(list: SelectList, apply: (value: string) => void): void {
+    if (!this.alive || this.busy || this.picker) return
+    this.applySelection = apply
+    this.optionQuery = ''
+    this.picker = list
+  }
+
+  private finishPicker(id?: string): void {
+    const current = this.picker
+    if (!current) return
+    const apply = this.applySelection
+    this.applySelection = undefined
+    this.optionQuery = ''
+    this.picker = undefined
+    if (this.alive && !this.busy && apply && id !== undefined && changedSelection(current, id)) apply(id)
+  }
+
+  private pickModel(id: string): void {
+    const p = this.provider
+    if (p && this.model !== id) this.leaveDraft(() => this.focusModel(p, id))
+  }
+
+  private modelChoices(): SelectItem[] {
+    const route = this.config?.route
+    return modelOptions(this.provider?.models || [], route && route.providerId === this.provider?.id ? route.model : '')
+  }
+
+  private matchedOptions(): SelectItem[] {
+    return filterOptions(this.picker?.items || [], this.optionQuery)
+  }
+
+  @Builder
+  private pickerPage() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Text(this.picker?.title || '').fontColor(ink).fontWeight(FontWeight.Bold).fontSize(19).layoutWeight(1)
+        Button('取消').height(42).fontSize(15).fontColor(green).backgroundColor(mint)
+          .accessibilityText('取消选择').onClick(() => this.finishPicker())
+      }.width('100%')
+      Search({ value: this.optionQuery, placeholder: '输入名称或 ID 筛选' }).height(44)
+        .backgroundColor(Color.White).accessibilityText('筛选选项')
+        .onChange((v: string) => {
+          this.optionQuery = v
+          this.optionScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false })
+        })
+      Scroll(this.optionScroller) {
+        Column() {
+          if (!this.matchedOptions().length) {
+            Text('没有匹配的选项').padding(18).fontSize(15).fontColor(soft)
+          }
+          ForEach(this.matchedOptions(), (item: SelectItem) => {
+            OptionRow({ label: item.label, detail: item.detail || '', checked: this.picker?.selected === item.id,
+              tap: () => this.finishPicker(item.id) })
+            Divider().color(line)
+          }, (item: SelectItem) => 'item:' + item.id)
+        }.settingsPanel()
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 680 })
+      .padding({ left: 18, right: 18, top: 6, bottom: 12 }).backgroundColor(paper)
+  }
+
   private fieldChanged(key: string, raw: string): void {
     if (this.schema) this.draft = editField(this.schema, this.draft, key, raw)
   }
@@ -669,12 +756,17 @@ export struct Settings {
     Column({ space: 8 }) {
       if (field.type === 'enum') {
         Text(field.label).fontColor(ink).fontSize(16).fontWeight(FontWeight.Medium)
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach([''].concat(field.values || []), (v: string) => {
-            Choice({ label: labelOf(field, v), chosen: valueOf(this.draft, field.key) === v,
-              tap: () => this.fieldChanged(field.key, v) })
-          })
-        }.width('100%')
+        if (searchable(1 + (field.values?.length || 0))) {
+          PickerRow({ title: field.label, selected: valueOf(this.draft, field.key), items: enumOptions(field),
+            open: (list: SelectList) => this.openPicker(list, (id: string) => this.fieldChanged(field.key, id)) })
+        } else {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach([''].concat(field.values || []), (v: string) => {
+              Choice({ label: labelOf(field, v), chosen: valueOf(this.draft, field.key) === v,
+                tap: () => this.fieldChanged(field.key, v) })
+            })
+          }.width('100%')
+        }
       } else {
         InputLine({ label: field.label + '  ' + fieldHint(field), text: valueOf(this.draft, field.key),
           hint: labelOf(field, ''), update: (v: string) => this.fieldChanged(field.key, v), limit: 32,
@@ -697,6 +789,10 @@ export struct Settings {
     return this.protocols().find((p: Protocol) => p.id === this.schema?.protocol)?.label || this.schema?.protocol || ''
   }
 
+  private customized(): boolean {
+    return this.draft.protocol !== 'auto' || Object.keys(this.draft.values).length > 0
+  }
+
   private visibleFields(): Field[] {
     return (this.schema?.fields || []).filter((f: Field) => visible(f, this.draft))
   }
@@ -706,22 +802,31 @@ export struct Settings {
     Text(this.provider?.label || '').fontSize(22).fontWeight(FontWeight.Medium).fontColor(ink)
     Text(this.selected(this.provider?.id || '', this.model) ? '正在用于总结' : '调整参数不会切换当前总结模型')
       .fontColor(soft).fontSize(14)
-    Flex({ wrap: FlexWrap.Wrap }) {
-      ForEach(this.provider?.models || [], (model: string) => {
-        Choice({ label: model, chosen: model === this.model, tap: () => {
-          const p = this.provider
-          if (p && this.model !== model) this.leaveDraft(() => this.focusModel(p, model))
-        } })
-      })
-    }.width('100%')
+    if (searchable(this.provider?.models.length || 0)) {
+      PickerRow({ title: '模型', selected: this.model, items: this.modelChoices(),
+        open: (list: SelectList) => this.openPicker(list, (id: string) => this.pickModel(id)) })
+    } else {
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.provider?.models || [], (model: string) => {
+          Choice({ label: model, chosen: model === this.model, tap: () => this.pickModel(model) })
+        })
+      }.width('100%')
+    }
     if (this.schema) {
       SectionLabel('调用协议')
       if (this.version()) {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(this.protocols(), (p: Protocol) => {
-            Choice({ label: p.label, chosen: p.id === this.draft.protocol, tap: () => this.switchProtocol(p.id) })
-          })
-        }.width('100%')
+        if (searchable(this.protocols().length)) {
+          PickerRow({ title: '调用协议', selected: this.draft.protocol,
+            items: protocolOptions(this.protocols(), this.draft.protocol, this.resolved()),
+            open: (list: SelectList) => this.openPicker(list, (id: string) => this.switchProtocol(id)) })
+        } else {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.protocols(), (p: Protocol) => {
+              Choice({ label: p.label, chosen: p.id === this.draft.protocol, tap: () => this.switchProtocol(p.id) })
+            })
+          }.width('100%')
+        }
+        Note('自动识别会根据服务地址匹配协议。使用中转服务时，请选择该服务明确支持的协议。')
       }
       Text('实际协议 · ' + this.resolved()).fontSize(14).fontColor(green)
       if (this.evaluation().errors.has('protocol')) {
@@ -732,10 +837,14 @@ export struct Settings {
       })
       Row() {
         Text('生成设置').fontWeight(FontWeight.Medium).fontSize(17).fontColor(ink).layoutWeight(1)
-        Button('恢复默认').fontSize(14).fontColor(green).backgroundColor(mint).onClick(() => {
-          this.confirm('恢复默认设置？', '将恢复自动识别协议并清空当前模型的自定义参数。保存后生效。', '恢复默认',
-            () => this.preview(draftFrom()))
-        })
+        if (this.customized()) {
+          Button('恢复默认').fontSize(14).fontColor(green).backgroundColor(mint).onClick(() => {
+            this.confirm('恢复默认设置？', '将恢复自动识别协议并清空当前模型的自定义参数。保存后生效。', '恢复默认',
+              () => this.preview(draftFrom()))
+          })
+        } else {
+          Note('使用默认值')
+        }
       }.width('100%')
       ForEach(this.visibleFields(), (f: Field) => {
         Divider().color(line)
@@ -759,6 +868,16 @@ export struct Settings {
   }
 
   build() {
+    Column() {
+      if (this.picker) {
+        this.pickerPage()
+      }
+      this.form()
+    }.width('100%').height('100%').backgroundColor(paper)
+  }
+
+  @Builder
+  private form() {
     Column() {
       if (this.section !== 'mine') {
         Row({ space: 10 }) {
@@ -804,6 +923,7 @@ export struct Settings {
           .padding({ left: 18, right: 18, top: 10, bottom: 40 }).enabled(!this.busy)
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
     }.width('100%').height('100%').backgroundColor(paper)
+      .visibility(this.picker ? Visibility.None : Visibility.Visible)
       .onAreaChange((_old: Area, next: Area) => { this.panelWidth = Number(next.width) })
   }
 }
@@ -857,6 +977,26 @@ struct OptionRow {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Text(this.checked ? '✓' : '›').fontColor(this.checked ? green : soft).fontSize(21)
     }.constraintSize({ minHeight: 57 }).padding({ top: 12, bottom: 12 }).width('100%').onClick(() => this.tap())
+  }
+}
+
+// Keep the displayed choice reactive when a filter sheet changes an existing field.
+@Component
+struct PickerRow {
+  @Prop title: string
+  @Prop selected: string
+  @Prop items: SelectItem[]
+  open: (list: SelectList) => void = () => {}
+
+  private currentLabel(): string {
+    return this.items.find((item: SelectItem) => item.id === this.selected)?.label || this.selected
+  }
+
+  build() {
+    Column() {
+      OptionRow({ label: this.currentLabel(), detail: this.title + ' · 搜索 ' + this.items.length + ' 个选项',
+        tap: () => this.open({ title: this.title, selected: this.selected, items: this.items }) })
+    }.settingsPanel()
   }
 }
 

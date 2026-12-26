@@ -23,7 +23,7 @@
 | 统一账号 | 使用系统浏览器登录，回到 `hearth://auth/callback`。登录凭据和本次验证信息使用系统安全资产存储。备用码仅在发起登录的应用有效，90 秒过期。 |
 | 空间 | 选择个人或共同空间，创建、改名、设置头像、生成与撤销邀请码、预览邀请、加入、批量移入移出、退出或解散。邀请前确认共享范围，等待加入时可刷新，前台每 12 秒自动核对。个人空间可一次收回多个共同空间的自有对话。加入后需主动切换。空间关系无法确认时新录音回到个人空间。 |
 | 对话回顾 | 按日期或话题搜索，筛选当前或全部空间。回听原声、拖动进度、前后跳转 10 秒、按发言人筛选逐字稿、定位总结依据。可从回顾直达家庭成员、听悟和总结模型设置。发起人可改话题、关联发言人、纠正单句、重试转写或总结、移动与删除。对方只读。 |
-| 我的 | 账号和家人头像可从相册选取、缩放、拖动裁剪、重选、重置和移除。头像上传失败后可直接重试。家庭档案与空间成员独立。可配置、测试个人听悟及总结服务，维护供应商、模型路由、协议和动态参数。 |
+| 我的 | 账号和家人头像可从相册选取、缩放、拖动裁剪、重选、重置和移除。头像上传失败后可直接重试。家庭档案与空间成员独立。可配置、测试个人听悟及总结服务，维护供应商、模型路由、协议和动态参数。选项超过 10 个时，按名称或 ID 搜索，切换总结模型时还可按供应商筛选。 |
 
 客户端默认连接 `https://hearth.aimo.plus`，使用现有 [HTTP API](../../docs/API.md)。服务端 [return-page.ts](../server/src/return-page.ts) 和 [auth.ts](../server/src/auth.ts) 为识别到的 HarmonyOS、OpenHarmony 或 ArkWeb 浏览器提供手动返回页和 8 位备用码。旧服务端仍依赖系统浏览器直接跳转。模型与听悟凭据由账号自行填写，照片不发送给模型。
 
@@ -87,6 +87,9 @@ node scripts/preview.mjs tabletop /tmp/tabletop.jpg 440x840
 node scripts/preview.mjs trifold /tmp/trifold.jpg 1180x780
 node scripts/preview.mjs review /tmp/review.jpg 360x780 840x780 1280x800
 node scripts/preview.mjs transcript /tmp/transcript.jpg 1280x800
+node scripts/preview.mjs choices /tmp/choices.jpg 320x640 840x780 1200x800
+node scripts/preview.mjs choices-empty /tmp/no-results.jpg 280x420 568x320
+node scripts/preview.mjs choices-back /tmp/return.jpg 320x640 840x780
 ```
 
 录音页将暂停、继续、结束保存和重试保存放在滚动区外。检查横屏和短分屏时，应在首屏看到录音状态和两个操作按钮。`recording` 模拟距五小时上限一秒，`paused` 模拟离开前台后返回，二者都不使用真实麦克风。

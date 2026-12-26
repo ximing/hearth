@@ -46,8 +46,9 @@ function edit(file, pattern, next) {
 }
 
 export function seed(folder, screen) {
-  assert.ok(['app', 'login', 'consent', 'privacy', 'intro', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'recording', 'tabletop', 'trifold'].includes(screen),
-    'Expected login, home, history, review, transcript, setup, resize, timer, paused, recording, tabletop or trifold')
+  assert.ok(['app', 'login', 'consent', 'privacy', 'intro', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'recording', 'tabletop', 'trifold',
+    'parameters', 'choices', 'choices-empty', 'choices-back', 'choices-route', 'choices-edit'].includes(screen),
+    'Expected login, home, history, review, transcript, setup, resize, timer, paused, recording, tabletop, trifold, parameters or choices')
   const path = name => join(folder, 'entry/src/main/ets', name)
   const guest = ['app', 'login', 'consent', 'privacy', 'intro'].includes(screen)
   edit(path('pages/Index.ets'), 'this.consent = accepted(this.getUIContext().getHostContext() as common.UIAbilityContext)',
@@ -101,6 +102,40 @@ export async function exchange(code: string): Promise<User> { throw new Error() 
 export function logout(expired: boolean): void {}
 `)
 
+  const picker = ['parameters', 'choices', 'choices-empty', 'choices-back', 'choices-edit', 'choices-route'].includes(screen)
+  if (picker) {
+    const provider = { id: 'sample', label: '演示供应商', apiKeySet: false, baseUrl: 'https://example.org/v1',
+      models: ['demo-flash', 'demo-flash-2', 'demo-flash-mini', 'demo-flash-extended',
+        ...Array.from({ length: 12 }, (_, i) => 'demo-pro-' + (i + 1))] }
+    const other = { ...provider, id: 'secondary', label: '第二供应商', models: ['demo-flash', 'demo-local'] }
+    const data = { ...cfg, providers: [provider, other], route: { providerId: provider.id, model: provider.models[0] },
+      modelSchemaVersion: 1, modelProtocols: [{ id: 'auto', label: '自动识别' }, { id: 'chat', label: '对话服务' }] }
+    const schema = { protocol: 'chat', allowedProtocols: ['auto', 'chat'], notes: [],
+      fields: [{ key: 'tone', type: 'enum', label: '表达风格', description: '用于控制生成文本的语气。',
+        labels: { 'style-4': '简洁' }, values: Array.from({ length: 11 }, (_, i) => 'style-' + (i + 1)) }] }
+    let task = ''
+    if (screen === 'choices-route') {
+      task = "this.section = 'route'\n    this.optionQuery = 'FLASH'"
+    } else if (screen === 'choices-edit') {
+      task = `const field = this.schema!.fields[0]
+    this.openPicker({ title: field.label, selected: '', items: enumOptions(field) },
+      (id: string) => this.fieldChanged(field.key, id))
+    this.optionQuery = '简洁'
+    setTimeout(() => this.finishPicker('style-4'), 500)`
+    } else if (screen !== 'parameters') {
+      task = `this.openPicker({ title: '模型', selected: this.model, items: this.modelChoices() },
+      (id: string) => this.pickModel(id))
+    this.optionQuery = '${screen === 'choices-empty' ? 'not-found' : 'FLASH'}'
+    ${screen === 'choices-back' ? 'setTimeout(() => this.handleBack(), 500)' : ''}`
+    }
+    edit(path('pages/Settings.ets'), '    this.load()\n  }', `    this.config = ${literal(data)} as SettingsData
+    this.provider = ${literal(provider)} as Provider
+    this.model = 'demo-flash'
+    this.schema = ${literal(schema)} as Schema
+    this.section = 'parameters'
+    ${task}
+  }`)
+  }
   const home = path('pages/Home.ets')
   const ritual = ['timer', 'paused', 'recording'].includes(screen)
   const setup = ['setup', 'resize', 'tabletop', 'trifold'].includes(screen)
@@ -113,6 +148,7 @@ export function logout(expired: boolean): void {}
     this.spaces = ${literal(spaces)} as Space[]
     this.cfg = ${literal(cfg)} as Services
     this.ready = true
+    ${picker ? "this.screen = 'settings'" : ''}
     ${ritual ? `this.draft = { title: '周六去湖边散步', memberIds: ['m1', 'm2'], settingsVersion: null }
     this.notice = '个人空间 · 仅自己可见。原声会保存在云端。'
     this.screen = 'ritual'` : ''}

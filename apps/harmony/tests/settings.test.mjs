@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   draftFrom, editField, evaluate, validSchema, savedDraft, legacySchema, labelOf,
-  optionPatch, providerInput, changed, visible
+  optionPatch, providerInput, changed, visible, searchable, filterOptions, enumOptions, modelOptions, changedSelection,
+  protocolOptions, routeGroups
 } from '../entry/src/main/ets/core/SettingsModel.ts'
 import { pan, region, validSource } from '../entry/src/main/ets/core/Portrait.ts'
 import * as rn from '../../mobile/src/modelSchema.ts'
@@ -122,4 +123,59 @@ test('avatar picker rejects oversized sources before decoding and accepts both l
   assert.equal(validSource({ width: 10000, height: 5001 }, bytes), false)
   assert.equal(validSource({ width: 256, height: 256 }, bytes + 1), false)
   assert.equal(validSource({ width: 0, height: 1 }, bytes), false)
+})
+
+test('model filtering follows RN for more than ten options and keeps the active indicator', () => {
+  const models = Array.from({ length: 11 }, (_, i) => 'Model-' + i)
+  const items = modelOptions(models, 'Model-10')
+  assert.equal(searchable(10), false)
+  assert.equal(searchable(11), true)
+  assert.deepEqual(filterOptions(items, '  MODEL-1  ').map(i => i.id), ['Model-1', 'Model-10'])
+  assert.equal(items[10].detail, '正在使用')
+  assert.equal(filterOptions(items, '正在使用').length, 0)
+  assert.deepEqual(filterOptions(items, ' '), items)
+  assert.equal(filterOptions(items, '找不到').length, 0)
+})
+
+test('enum and protocol matching uses localized labels and raw IDs and keeps the default first', () => {
+  const items = enumOptions({ ...schema.fields[0], values: ['on', 'off', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] })
+  assert.equal(searchable(items.length), true)
+  assert.equal(items[0].id, '')
+  assert.equal(items[0].label, '自动 · 关闭')
+  assert.deepEqual(filterOptions(items, '关闭').map(i => i.id), ['', 'off'])
+  assert.deepEqual(filterOptions(items, ' OfF ').map(i => i.id), ['off'])
+  assert.equal(filterOptions(items, '开启')[0].detail, 'on')
+  const protocols = [{ id: 'vendor/chat', label: '对话' }, { id: 'auto', label: '自动识别' }]
+  assert.deepEqual(filterOptions(protocols, 'VENDOR/Chat'), [protocols[0]])
+  assert.deepEqual(filterOptions(protocols, '识别'), [protocols[1]])
+})
+
+test('cancelling or reselecting a result leaves the draft untouched and automatic is a real value', () => {
+  const list = { title: '模式', selected: 'on', items: enumOptions(schema.fields[0]) }
+  assert.equal(changedSelection(list), false)
+  assert.equal(changedSelection(list, 'on'), false)
+  assert.equal(changedSelection(list, 'gone'), false)
+  assert.equal(changedSelection(list, ''), true)
+  assert.equal(changedSelection(list, 'off'), true)
+  assert.equal(changedSelection({ ...list, selected: '' }, ''), false)
+  assert.equal(list.selected, 'on')
+})
+
+test('route search keeps duplicate model IDs under the right providers and excludes secrets', () => {
+  const sources = [{ ...provider, id: 'a', label: '甲方', models: ['chat', 'lite'] },
+    { ...provider, id: 'b', label: '乙方', models: ['chat', 'plus'] }]
+  assert.deepEqual(routeGroups(sources, ' Chat '), [
+    { id: 'a', label: '甲方', models: ['chat'] }, { id: 'b', label: '乙方', models: ['chat'] }
+  ])
+  assert.deepEqual(routeGroups(sources, '乙方'), [{ id: 'b', label: '乙方', models: ['chat', 'plus'] }])
+  assert.deepEqual(routeGroups(sources, 'example.org'), [])
+  assert.deepEqual(routeGroups(sources, ''), sources.map(({ id, label, models }) => ({ id, label, models })))
+})
+
+test('the auto protocol can be found by the resolved label without rewriting the original choice', () => {
+  const protocols = [{ id: 'auto', label: '自动识别' }, { id: 'chat', label: '对话服务' }]
+  const choices = protocolOptions(protocols, 'auto', '对话服务')
+  assert.deepEqual(filterOptions(choices, '对话').map(c => c.id), ['auto', 'chat'])
+  assert.deepEqual(protocolOptions(protocols, 'chat', '对话服务'), protocols)
+  assert.equal(protocols[0].label, '自动识别')
 })
