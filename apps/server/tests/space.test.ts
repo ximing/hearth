@@ -48,7 +48,7 @@ test("isolated multi-account acceptance with the real HTTP routes and in-memory 
     const token = secret(),
       id = randomUUID();
     await db.execute(
-      sql`INSERT INTO accounts(id,issuer,subject,name) VALUES(${id},'mock',${id},${name})`,
+      sql`INSERT INTO accounts(id,issuer,subject,name) VALUES(${id},'https://sso.invalid',${id},${name})`,
     );
     await db.execute(
       sql`INSERT INTO sessions(digest,owner,expires) VALUES(${hash(token)},${id},now()+interval '1 day')`,

@@ -17,8 +17,6 @@ export const environment = z.object({
   OIDC_CLIENT_ID: str,
   OIDC_AUDIENCE: str.default("hearth-api"),
   OIDC_CLIENT_SECRET: str,
-  OIDC_DEDICATED_SECRET: str.optional(),
-  OIDC_DEDICATED_SUBJECT: uid.optional(),
   OIDC_REDIRECT_URI: str.url(),
   MOBILE_REDIRECT_URI: str.url().default("hearth://auth/callback"),
   TINGWU_URL_HOURS: z.coerce.number().int().min(4).max(25).default(25),
