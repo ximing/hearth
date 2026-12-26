@@ -29,7 +29,7 @@
 
 ## 构建与运行
 
-鸿蒙应用在华为开发者中心的项目名为 `Hearth`，APP ID 为 `6917625479270115476`，包名为 `plus.aimo.hearthos`，客户端版本 0.1.0（101），最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。本地命令使用 macOS DevEco Studio 的 SDK、JBR、Node、ohpm 和 Hvigor。安装位置不同时将 `DEVECO_HOME` 设为 DevEco Studio 的 Contents 目录。在本目录运行以下命令。
+鸿蒙应用在华为开发者中心的项目名为 `Hearth`，APP ID 为 `6917625479270115476`，包名为 `plus.aimo.hearthos`。客户端版本和构建号以 [AppScope 配置](AppScope/app.json5) 中的 `versionName` 与 `versionCode` 为准。最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。本地命令使用 macOS DevEco Studio 的 SDK、JBR、Node、ohpm 和 Hvigor。安装位置不同时将 `DEVECO_HOME` 设为 DevEco Studio 的 Contents 目录。在本目录运行以下命令。
 
 ```sh
 bash scripts/build.sh
@@ -56,6 +56,8 @@ node scripts/check-hap.mjs
 ### 大陆发布前核对
 
 取得围炉本身的 APP 备案号后，将工信部备案结果中的完整号码写入 [Registration.ts](entry/src/main/ets/core/Registration.ts) 的 `appRegistration`，递增构建号后重新打包。留空时界面不显示编号，也不会自动请求查询网站。格式检查只能拦截误填的网站号或小程序号，最终以备案结果为准。
+
+使用 Node.js 22.18 或更高版本，在本目录用 `node scripts/check-app.mjs <实际上传的APP路径> --mainland` 复核待提交文件。脚本检查 App Pack 的包名、版本、构建号、设备类型，解出包内的 HAP 按发布模式检查，并在编译后的代码里查找已配置的 APP 备案号和查询入口。只做内测时可以省略 `--mainland`。此检查不查询工信部登记状态，签名仍由发布脚本核验。
 
 在启动页和「我的 → 关于围炉」核对编号，点编号下方的「工信部备案查询」应在浏览器打开 [备案系统](https://beian.miit.gov.cn/)。打开失败时可长按复制网址。应用包的 SHA-256、证书指纹与备案号用途各异，须分开核对。[工信部通知第八项](https://www.miit.gov.cn/zwgk/zcwj/wjfb/tz/art/2023/art_920db564162e4312916a01bed6540ad8.html)说明了编号和链接的展示要求。
 
