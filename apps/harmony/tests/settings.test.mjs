@@ -1,0 +1,104 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  draftFrom, editField, evaluate, validSchema, savedDraft, legacySchema, labelOf,
+  optionPatch, providerInput, changed, visible
+} from '../entry/src/main/ets/core/SettingsModel.ts'
+import { pan, region } from '../entry/src/main/ets/core/Portrait.ts'
+import * as rn from '../../mobile/src/modelSchema.ts'
+import * as crop from '../../mobile/src/avatarCrop.ts'
+
+const schema = {
+  protocol: 'example/chat',
+  allowedProtocols: ['auto', 'example/chat'],
+  notes: [],
+  fields: [
+    { key: 'mode', type: 'enum', label: '模式', values: ['on', 'off'],
+      defaultValue: 'off', labels: { on: '开启', off: '关闭' } },
+    { key: 'level', type: 'enum', label: '强度', values: ['low', 'high'],
+      visibleWhen: [{ key: 'mode', values: ['on'] }] },
+    { key: 'sample', type: 'number', label: '采样', minimum: 0.95, maximum: 1,
+      visibleWhen: [{ key: 'level', values: ['high'] }] },
+    { key: 'temperature', type: 'number', label: '温度', minimum: 0, maximum: 2,
+      visibleWhen: [{ key: 'mode', values: [null, 'off'] }] },
+    { key: 'topP', type: 'number', label: 'Top P', conflictsWith: ['temperature'], minimum: 0, maximum: 1 },
+    { key: 'maxOutputTokens', label: '上限', type: 'integer', minimum: 4096, maximum: 16384 }
+  ]
+}
+
+const provider = {
+  id: 'custom', baseUrl: 'https://example.org/v1', label: '服务', apiKeySet: true,
+  models: ['a', 'b', 'c'],
+  modelParameters: { a: { temperature: 0 }, b: { temperature: 0.25 }, c: { temperature: 0.5 } },
+  modelCapabilities: { a: { temperature: true }, b: { temperature: true }, c: { temperature: false } },
+  modelOptions: { b: { protocol: 'example/chat', temperature: 0 } }
+}
+
+test('provider edits omit empty keys and preserve model names until explicitly changed', () => {
+  const old = { ...provider, models: ['m,1', 'my model'] }
+  assert.deepEqual(providerInput(old, ' 新名称 ', old.baseUrl, old.models.join(', '), '', 'v1'),
+    { label: '新名称', baseUrl: old.baseUrl, version: 'v1', models: ['m,1', 'my model'] })
+  assert.equal(providerInput(old, '新名称', 'https://other.org', 'm', ''), undefined)
+  assert.equal(providerInput(undefined, '新名称', 'http://other.org', 'm', 'key'), undefined)
+  assert.deepEqual(providerInput(undefined, '新名称', old.baseUrl, 'a，b, a', ' key '),
+    { label: '新名称', baseUrl: old.baseUrl, apiKey: 'key', models: ['a', 'b'] })
+})
+
+test('schema controls follow the RN client through dependency changes, conflicts and resets', () => {
+  assert.ok(validSchema(schema))
+  assert.equal(labelOf(schema.fields[0], ''), '自动 · 关闭')
+  let draft = draftFrom()
+  for (const [key, raw] of [
+    ['maxOutputTokens', '4096'], ['temperature', '0'], ['topP', '0.2'],
+    ['temperature', '1'], ['mode', 'on'], ['level', 'high'], ['sample', '0，95'],
+    ['mode', 'off'], ['level', 'high'], ['mode', ''], ['temperature', '0']
+  ]) {
+    const next = editField(schema, draft, key, raw)
+    assert.deepEqual(next, rn.updateDraft(schema, draft, key, raw))
+    assert.deepEqual(evaluate(schema, next).options, rn.evaluateOptions(schema, next).options)
+    for (const f of schema.fields) assert.equal(visible(f, next), rn.visible(f, next))
+    draft = next
+  }
+  assert.deepEqual(evaluate(schema, draft).options, { maxOutputTokens: 4096, temperature: 0 })
+})
+
+test('invalid field types, duplicates and reserved keys are blocked', () => {
+  for (const field of [
+    schema.fields[0], { key: 'prototype', type: 'number', label: '非法' },
+    { key: 'custom', type: 'json', label: '非法' }, { key: 'raw', type: 'enum', label: '无选项', values: [] }
+  ]) assert.equal(validSchema({ ...schema, fields: [...schema.fields, field] }), false)
+  for (const options of [
+    { protocol: 'missing' }, { mode: 'yes' }, { level: 'high' }, { temperature: 0, topP: 0 },
+    { maxOutputTokens: '4095' }, { maxOutputTokens: '4100.5' }, { maxOutputTokens: '1e4' },
+    { maxOutputTokens: '16385' }, { unsupported: 'raw' }
+  ]) assert.equal(evaluate(schema, draftFrom(options)).options, undefined)
+})
+
+test('v1 writes replace only the selected model and legacy writes preserve editable siblings', () => {
+  const saved = savedDraft(provider, 'b', false)
+  const options = evaluate(schema, saved).options
+  assert.deepEqual(options, { protocol: 'example/chat', temperature: 0 })
+  assert.deepEqual(optionPatch(provider, 'b', options, 'v'), rn.modelPatch('v', 'b', options))
+  assert.deepEqual(optionPatch(provider, 'b', {}, 'v'), { version: 'v', modelOptions: { b: {} } })
+  assert.equal(changed(saved, draftFrom()), true)
+  assert.equal(changed(savedDraft(provider, 'toString', false), draftFrom()), false)
+  assert.deepEqual(savedDraft(provider, 'b', true).values, { temperature: '0.25' })
+  assert.equal(legacySchema(provider, 'c').fields.length, 0)
+  assert.deepEqual(optionPatch(provider, 'b', {}), { modelParameters: { a: { temperature: 0 } } })
+})
+
+test('avatar crop matches the RN viewport and cannot pan past any edge', () => {
+  for (const size of [{ width: 800, height: 600 }, { width: 301, height: 900 }, { width: 101, height: 101 }]) {
+    for (const zoom of [0.5, 1, 1.25, 3.75, 9]) {
+      for (const x of [-99, -0.3, 0, 0.4, 99]) {
+        const result = pan(size, crop.centered, zoom, x, -x)
+        const expected = crop.region(size, crop.move(size, crop.centered, zoom, x, -x))
+        const box = region(size, result)
+        assert.deepEqual(box, { x: expected.originX, y: expected.originY,
+          size: { width: expected.width, height: expected.height } })
+        assert.ok(box.x >= 0 && box.y >= 0)
+        assert.ok(box.x + box.size.width <= size.width && box.y + box.size.height <= size.height)
+      }
+    }
+  }
+})

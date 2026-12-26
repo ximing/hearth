@@ -1,0 +1,69 @@
+# 围炉 · HarmonyOS
+
+在 DevEco Studio 中打开本目录。手机、平板和折叠屏共用一个 Stage 工程，使用 ArkTS、ArkUI 和原生 C++ 录音。功能基线是同仓 [React Native 安卓 0.1.9](../mobile)（`bf10f5f`）。应用图标、插画、字体和提示音沿用围炉的移动端资源。
+
+| 手机首页 · 360 vp | 展开后继续选话题 · 840 vp |
+| --- | --- |
+| ![最近对话与当前空间](../../docs/screenshots/harmony-home.jpg) | ![话题与在场家人](../../docs/screenshots/harmony-setup.jpg) |
+
+[折叠屏双栏回顾](../../docs/screenshots/harmony-fold.jpg) · [平板回顾](../../docs/screenshots/harmony-review.jpg)。以上为 DevEco 预览器的虚构账号和对话。
+
+## 窗口与录音
+
+- [首页](entry/src/main/ets/pages/Home.ets)按应用可用宽度布局。窄窗为单栏，返回恢复原列表与搜索。600 vp 起，左边保留首页或历史，右边显示准备、回顾、空间或设置。两侧能放下内容时，[布局计算](entry/src/main/ets/core/Policy.ts)优先避开系统报告的竖向折痕。[窗口监听](entry/src/main/ets/entryability/EntryAbility.ets)参考[华为折叠屏显示接口](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-display/)。折叠、展开和分屏时复用原页面，保留话题、选人、播放与录音状态。系统将应用切到后台时以暂停录音为先。
+- 从「开始一次围炉」进入[准备与计时](entry/src/main/ets/pages/Ritual.ets)。默认仅提醒。自动开始需在场人同意且获得麦克风权限。提前开聊、曾离开前台或提醒音未能播放时，需要手动确认。每 10 分钟的提示按录入时长计算，按账号记住开关。录音中离开前台或接到系统中断后需手动继续。
+- [采集](entry/src/main/cpp/Mic.cpp)使用 OHAudio，16 kHz 单声道、16 位 PCM。每两秒同步原声和校验索引，暂停时写入尾块。5 小时上限约需 576 MB 原始音频，另需预留导出和系统空间。原声存于应用私有目录 `files/recordings/<账号 UUID>/<会话 UUID>/`。卸载或清除数据会丢失未上传的录音。
+- 正常结束后按[原生 AAC 编码流程](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/synchronous-audio-encoding/)导出单份 M4A。[导出器](entry/src/main/cpp/Export.cpp)核对音轨、采样率和时长。[补传流程](entry/src/main/ets/core/Journal.ets)记录首次文件大小与 MD5，以同一 UUID 申请上传地址，单独 PUT 文件，收到云端完成响应后才清理本机副本。导出时按编码进度显示百分比，封装完成后再核对文件。
+- 进程异常退出后由原账号在首页「本机找回」回听、确认上传或删除。缺口录音只允许分段回听。已取得上传地址后若发现云端会话消失，停止自动补传。手动恢复仅可选个人空间。已被删除的 UUID 可能要等待服务端完成清理。
+
+## 账号与功能
+
+| 入口 | 用法 |
+| --- | --- |
+| 统一账号 | 使用系统浏览器登录，回到 `hearth://auth/callback`。登录凭据和本次验证信息使用系统安全资产存储。备用码仅在发起登录的应用有效，90 秒过期。 |
+| 空间 | 选择个人或共同空间，创建、改名、设置头像、生成与撤销邀请码、预览邀请、加入、批量移入移出、退出或解散。加入后需主动切换。空间关系无法确认时新录音回到个人空间。 |
+| 对话回顾 | 按日期或话题搜索，筛选当前或全部空间。回听原声、拖动进度、按发言人筛选逐字稿、定位总结依据。发起人可改话题、关联发言人、纠正单句、重试转写或总结、移动与删除。对方只读。 |
+| 我的 | 账号和家人头像可从相册选取、缩放、拖动裁剪和移除。家庭档案与空间成员独立。可配置、测试个人听悟及总结服务，维护供应商、模型路由、协议和动态参数。 |
+
+客户端默认连接 `https://hearth.aimo.plus`，使用现有 [HTTP API](../../docs/API.md)。服务端 [return-page.ts](../server/src/return-page.ts) 和 [auth.ts](../server/src/auth.ts) 的更新需要发布后，识别为 HarmonyOS、OpenHarmony 或 ArkWeb 的浏览器才会获得手动返回页和 8 位备用码。旧服务端仍依赖系统浏览器直接跳转。模型与听悟凭据由账号自行填写，照片不发送给模型。
+
+## 构建与运行
+
+工程包名暂定为 `plus.aimo.hearth`，客户端版本 0.1.0，最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。本地命令使用 macOS DevEco Studio 的 SDK、JBR、Node、ohpm 和 Hvigor。安装位置不同时将 `DEVECO_HOME` 设为 DevEco Studio 的 Contents 目录。在本目录运行以下命令。
+
+```sh
+bash scripts/build.sh
+node scripts/check-hap.mjs
+BUILD_MODE=release bash scripts/build.sh
+node scripts/check-hap.mjs
+```
+
+默认产物为 `entry/build/default/outputs/default/entry-default-unsigned.hap`。两种构建会覆盖同名文件。默认构建不带签名，不能直接安装。调试时在 DevEco Studio 的 Project Structure → Signing Configs 配置与包名和设备匹配的签名，再运行 entry。发布需要独立签名。证书、密钥、口令、描述文件和本机路径请勿提交。
+
+## 验证
+
+以下命令在本目录运行。脚本需要 Node 22.18 或更高版本，主机录音测试使用 C++17 和 zlib。五小时合成测试额外占用约 577 MB 临时空间。
+
+```sh
+node --experimental-strip-types --test tests/*.test.mjs
+bash tests/recording.sh
+HEARTH_LONG_TEST=1 bash tests/recording.sh
+node scripts/preview.mjs login /tmp/login.jpg 360x780 1024x720
+node scripts/preview.mjs home /tmp/home.jpg 320x640 360x780 1280x800
+node scripts/preview.mjs timer /tmp/timer.jpg 360x780
+node scripts/preview.mjs paused /tmp/paused.jpg 320x640 840x780
+node scripts/preview.mjs resize /tmp/fold.jpg
+node scripts/preview.mjs review /tmp/review.jpg 360x780 840x780 1280x800
+node scripts/preview.mjs transcript /tmp/transcript.jpg 1280x800
+```
+
+预览器只修改临时工程，替换网络、账号和录音模块。`resize` 只在第一次进入时填入「周六去湖边散步」并选两位成员。依次检查 360、840、600、360 vp 下草稿和选人是否保留。窄窗旁的空白是预览器画布。
+
+在仓库根目录执行 `pnpm install --frozen-lockfile` 和 `pnpm --filter @hearth/server test`。[跨端测试](../server/tests/harmony.test.ts)以临时 PostgreSQL 和真实 Fastify 路由验证两种登录码的一次性兑换、新建共享录音、上传中断、补传、确认重试及云端删除。身份提供方和对象存储使用测试数据。
+
+### 真机验收清单
+
+- 统一登录、浏览器回跳、8 位码、过期重登和退出账号。换账号后看不到原账号的录音。
+- 麦克风拒绝与恢复、前台常亮、计时结束、实际十分钟提示音、来电和锁屏。折叠、展开、横竖屏与分屏过程中确认只有一次采集。
+- 录音中强制结束进程后检查本机找回，实听 AAC 导出首尾，断网补传、云端删除、存储不足与真实长录音。
+- 两个测试账号验证共享访问、撤销与只读，核对相册裁剪、云端回听、听悟转写与模型总结。须先取得所有参与者同意。

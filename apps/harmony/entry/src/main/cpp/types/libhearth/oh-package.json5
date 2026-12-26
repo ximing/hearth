@@ -1,0 +1,6 @@
+{
+  "name": "libhearth.so",
+  "version": "1.0.0",
+  "description": "Local Hearth audio recorder",
+  "types": "./index.d.ts"
+}

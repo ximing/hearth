@@ -1,4 +1,4 @@
-import { returnPage } from "./return-page.js";
+import { returnPage, needsReturnPage } from "./return-page.js";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { createHash, randomInt } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -88,7 +88,7 @@ export function registerAuth(app: FastifyInstance, db: Db, env: Config) {
   });
   app.get("/api/auth/oidc/callback", async (req, res) => {
     const resume = (url: string) => {
-      if (!/Android|MiuiBrowser/i.test(req.headers["user-agent"] ?? ""))
+      if (!needsReturnPage(req.headers["user-agent"] ?? ""))
         return res.redirect(url);
       return res
         .header(
@@ -163,9 +163,7 @@ export function registerAuth(app: FastifyInstance, db: Db, env: Config) {
        ON CONFLICT (issuer,subject) DO UPDATE SET name=excluded.name RETURNING id,name,photo_id AS "photoId"`,
       );
       if (!user) throw denied();
-      const typed = /Android|MiuiBrowser/i.test(
-        req.headers["user-agent"] ?? "",
-      );
+      const typed = needsReturnPage(req.headers["user-agent"] ?? "");
       const oneTime = typed
         ? String(randomInt(10_000_000, 100_000_000))
         : secret();

@@ -2,9 +2,9 @@
 
 一部手机，一家人。先安静十分钟，再聊聊对彼此重要的事。
 
-围炉是一款 Android 家庭沟通应用。手机负责倒计时、录音和回放。服务端保存原声，按发起人的配置在会后完成转写与总结。每次对话单独确认说话人，家庭成员无需注册声纹。
+围炉是一款家庭沟通应用，提供 Android 版和原生 HarmonyOS 工程。手机负责倒计时、录音和回放。服务端保存原声，按发起人的配置在会后完成转写与总结。每次对话单独确认说话人，家庭成员无需注册声纹。
 
-[下载 Android ARM64 正式版](https://github.com/ximing/hearth/releases/latest) · [服务状态](https://hearth.aimo.plus/health) · [安装、验签与发布](docs/RELEASE.md)
+[下载 Android ARM64 正式版](https://github.com/ximing/hearth/releases/latest) · [鸿蒙原生版与预览](apps/harmony/README.md) · [服务状态](https://hearth.aimo.plus/health) · [安装、验签与发布](docs/RELEASE.md)
 
 ## 使用
 
@@ -35,6 +35,7 @@
 
 ## 工程
 
+- [apps/harmony](apps/harmony/README.md) 使用 ArkTS、ArkUI 与 C++，支持手机、平板和折叠屏。DevEco 构建、签名和真机验收步骤见工程说明。
 - apps/mobile 使用 Expo SDK 54、React Native、Expo Router、RabJS 和 expo-audio。Android 使用本地 Expo 模块连续采集并分段写盘，详见[录音恢复方案](docs/RECORDING-RECOVERY.md)。升级录音组件后需复查离开前台会暂停、返回后需手动继续。
 - apps/server 使用 Fastify、Drizzle、PostgreSQL、S3 和 Keycloak。转写及总结由同一进程中的任务队列执行。服务端启动时执行幂等迁移。
 - [产品需求](docs/PID.md) · [技术调研](docs/TECHNICAL-PLAN.md) · [API](docs/API.md) · [服务端配置](apps/server/README.md)

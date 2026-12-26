@@ -44,7 +44,7 @@ type Provider={id:string,label:string,baseUrl:string,models:string[],apiKeySet:b
 type Settings={version:string,modelSchemaVersion:1,modelProtocols:{id:Protocol,label:string}[],modelParametersVersion:1,speechConfigured:boolean,providers:Provider[],route:{providerId:string,model:string}|null}
 ```
 - GET /health
-- Browser GET /api/auth/oidc/start?challenge=<hex SHA256(verifier)> (verifier random 32 bytes hex string) returns through /api/auth/oidc/callback. The return page opens hearth://auth/callback?code=... or ?error=... and shows an 8-digit fallback code for browsers that block the link. Only the originating app with the matching verifier can exchange this single-use code within 90 seconds.
+- Browser GET /api/auth/oidc/start?challenge=<hex SHA256(verifier)> (verifier random 32 bytes hex string) returns through /api/auth/oidc/callback. The callback returns to hearth://auth/callback?code=... or hearth://auth/callback?error=oidc_failed. Android, MiuiBrowser, HarmonyOS, OpenHarmony and ArkWeb user agents receive a return link plus an 8-digit fallback code. Other browsers redirect directly with a 43-character code. Only the originating app with the matching verifier can exchange this single-use code within 90 seconds.
 - POST /api/auth/oidc/mobile-exchange {code,verifier} → {token:string,user:User}. GET /api/me → User. POST /api/logout → {ok:true}
 - PUT /api/me/photo {photo:string|null} → {photoId:string|null}
 - GET /api/me/photo and GET /api/members/:id/photo → {photoId:string,photo:string}. Owner only. Missing photos and other accounts’ member photos return 404. Each replacement generates a new UUID, including a re-upload of the same image. Personal and family photo bytes appear only in these two reads.

@@ -19,3 +19,9 @@ main{max-width:340px}small{letter-spacing:4px;color:#b94929}h1{font-size:28px;ma
 <a rel="noreferrer" href="${href}">回到围炉</a>
 ${pin ? `<p>无法跳转时，手动切回围炉并输入</p><strong style="font-size:28px;letter-spacing:5px">${pin}</strong><p>仅限本次登录，请勿转发。</p>` : ""}</main></body></html>`;
 }
+
+// Some mobile browsers block redirects to custom schemes. Issue a short,
+// verifier-bound PIN and present the explicit return link in those browsers.
+export function needsReturnPage(agent: string): boolean {
+  return /Android|MiuiBrowser|OpenHarmony|HarmonyOS|ArkWeb/i.test(agent);
+}
