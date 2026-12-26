@@ -16,7 +16,7 @@ function server(overrides = {}) {
   return {
     events,
     persist(row) { events.push(row.phase) },
-    async read() { events.push('read'); return remote() },
+    async read() { events.push('read'); return null },
     async create(spaceId) {
       events.push(['create', spaceId])
       return { conversation: remote({ spaceId }), uploadUrl: 'https://files.invalid/one' }
@@ -40,12 +40,12 @@ test('every window from 280 to 2048 vp leaves space for the visible content', ()
 })
 
 test('a real hinge is reserved, stale or offscreen hinge data is ignored', () => {
-  const fold = { left: 410, width: 20, window: 840 }
+  const fold = { ...new Fold(), vertical: [{ start: 410, size: 20 }], window: 840 }
   assert.equal(new Columns(840, fold).list, 410)
   assert.equal(new Columns(840, fold).gap, 20)
   assert.equal(new Columns(360, fold).list, 0)
   assert.equal(new Columns(600, fold).gap, 1)
-  assert.equal(new Columns(840, { ...fold, left: 800 }).gap, 1)
+  assert.equal(new Columns(840, { ...fold, vertical: [{ start: 800, size: 20 }] }).gap, 1)
 })
 
 test('only complete mobile callbacks and valid invite codes are accepted', () => {
@@ -100,7 +100,7 @@ test('a new recording journals its signed grant before PUT and confirmation befo
   const port = server()
   const result = await synchronize(item(), port, false)
   assert.equal(result.status, 'transcribing')
-  assert.deepEqual(port.events, [['create', 'family'], 'issued', 'put', 'confirming', 'complete'])
+  assert.deepEqual(port.events, ['read', 'creating', ['create', 'family'], 'issued', 'put', 'confirming', 'complete'])
 })
 
 test('no automatic upload after interruption, missing audio, a gap, or a deletion request', async () => {
@@ -119,14 +119,14 @@ test('an interrupted PUT rechecks the existing UUID and never asks to restore a 
   const dropped = server({ async put() { throw new Error('offline') } })
   await assert.rejects(synchronize(row, dropped, false))
   assert.equal(row.phase, 'issued')
-  const retry = server()
+  const retry = server({ async read() { this.events.push('read'); return remote() } })
   await synchronize(row, retry, false)
   assert.deepEqual(retry.events.slice(0, 2), ['read', ['create', null]])
 })
 
 test('after a dropped confirmation retry only the receipt, never the bytes', async () => {
   const row = item({ phase: 'confirming' })
-  const port = server()
+  const port = server({ async read() { this.events.push('read'); return remote() } })
   await synchronize(row, port, false)
   assert.deepEqual(port.events, ['read', 'complete'])
   const done = server({ async read() { return remote({ status: 'done' }) } })
@@ -149,12 +149,54 @@ test('never PUT when identity, ownership or destination is inconsistent', async 
   for (const change of [{ id: 'other' }, { readOnly: true }, { spaceId: 'other' }]) {
     const port = server({ async create() { return { conversation: remote(change), uploadUrl: 'https://files.invalid/wrong' } } })
     await assert.rejects(synchronize(item(), port, false))
-    assert.deepEqual(port.events, [])
+    assert.deepEqual(port.events, ['read', 'creating'])
   }
 })
 
 test('a failed local receipt write stops transmission', async () => {
   const port = server({ persist() { throw new Error('disk full') } })
   await assert.rejects(synchronize(item(), port, false), /disk full/)
-  assert.deepEqual(port.events, [['create', 'family']])
+  assert.deepEqual(port.events, ['read'])
+})
+
+test('tabletop keeps the controls on the lower half and ignores stale measurements', () => {
+  const fold = { ...new Fold(), horizontal: [{ start: 370, size: 26 }], tall: 780 }
+  const panel = new Columns(440, fold, 780)
+  assert.ok(panel.stacked)
+  assert.equal(panel.list, 370)
+  assert.equal(panel.gap, 26)
+  assert.ok(!new Columns(440, fold, 500).stacked)
+  assert.ok(!new Columns(440, { ...fold, horizontal: [{ start: 612, size: 16 }] }, 780).stacked)
+})
+
+test('tri-fold reserves both creases even if the OS lists them in reverse order', () => {
+  const fold = { ...new Fold(), window: 1180, vertical: [{ start: 788, size: 20 }, { start: 380, size: 18 }] }
+  const panel = new Columns(1180, fold)
+  assert.equal(panel.list, 380)
+  assert.equal(panel.gap, 18)
+  assert.equal(panel.extra, 372)
+  assert.equal(1180 - panel.list - panel.gap - panel.extra - panel.extraGap, 390)
+  assert.equal(new Columns(360, fold).extra, 0)
+  assert.equal(fold.vertical[0].start, 788)
+})
+
+test('offline preflight can retry, but a lost shared creation must not recreate the old audience', async () => {
+  const row = item()
+  const offline = server({ async read() { throw new Error('offline') } })
+  await assert.rejects(synchronize(row, offline, false), /offline/)
+  assert.equal(row.phase, '')
+  const lost = server({ async create() { throw new Error('connection lost') } })
+  await assert.rejects(synchronize(row, lost, false), /connection lost/)
+  assert.equal(row.phase, 'creating')
+  const retry = server()
+  await assert.rejects(synchronize(row, retry, false))
+  assert.deepEqual(retry.events, ['read', 'held'])
+  assert.equal(row.spaceId, null)
+  assert.equal(row.state, 'recovered')
+})
+
+test('a private first upload does not need a shared preflight', async () => {
+  const port = server({ async complete() { return remote({ spaceId: null, status: 'done' }) } })
+  await synchronize(item({ spaceId: null }), port, false)
+  assert.deepEqual(port.events, [['create', null], 'issued', 'put', 'confirming'])
 })

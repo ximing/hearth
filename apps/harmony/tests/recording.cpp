@@ -1,5 +1,8 @@
 #include "Aac.h"
+#include "Mic.h"
 #include <cassert>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fcntl.h>
@@ -44,9 +47,103 @@ void damaged(const std::string &dir, uint32_t offset) {
     File(dir + "/voice.wav", O_RDWR).writeAt(&changed, sizeof(changed), HEADER + offset * 2);
 }
 
+double resampleTone(double frequency) {
+    Decimator filter;
+    int16_t out = 0;
+    uint32_t total = 0;
+    double sum = 0;
+    for (int pos = 0; pos < 48000;) {
+        // Odd callback sizes exercise both residual phases.
+        const int frames = std::min(353, 48000 - pos);
+        const uint32_t expected = total + filter.outputCount(frames);
+        for (int i = 0; i < frames; ++i, ++pos) {
+            int16_t sample = static_cast<int16_t>(12000 * std::sin(2 * std::acos(-1) * frequency * pos / 48000));
+            if (filter.push(sample, out) && ++total > 32) sum += double(out) * out;
+        }
+        assert(total == expected);
+    }
+    assert(total == RATE);
+    return std::sqrt(sum / (total - 32));
+}
+
+void capture(const std::string &base) {
+    auto dir = [&](const std::string &name) {
+        auto path = base + "/" + name;
+        assert(fs::create_directory(path));
+        return path;
+    };
+    std::vector<int16_t> buf(BLOCK * 3, 3000);
+    Mic mic(dir("pause"));
+    mic.start();
+    assert(mic.status().recording);
+    mic.read(buf.data(), 333 * 2);
+    mic.pause();
+    assert(mic.status().saved == 333 && std::string(mic.status().reason) == "paused");
+
+    mock::only48 = true;
+    mic.start();
+    mic.read(buf.data(), 4);
+    mic.read(buf.data() + 2, (BLOCK * 3 - 2) * 2);
+    mic.pause();
+    assert(mic.status().saved == 333 + BLOCK);
+    mock::only48 = false;
+    mic.start();
+    mic.read(buf.data(), BLOCK * 2);
+    mock::stop();
+    mic.pause();
+    assert(mic.wasInterrupted() && std::string(mic.status().reason) == "interrupted");
+    assert(mic.status().saved == 333 + 2 * BLOCK);
+    rejected([&] { mic.start(); });
+
+    Mic stopped(dir("stopped"));
+    mock::stopOnStart = true;
+    stopped.start();
+    stopped.pause();
+    assert(stopped.wasInterrupted());
+    mock::stopOnStart = false;
+
+    Mic overflow(dir("overflow"));
+    mock::overflow = true;
+    overflow.start();
+    overflow.pause();
+    assert(overflow.wasInterrupted() && overflow.hasGap() && scan(overflow.dir).gap);
+    mock::overflow = false;
+
+    Mic error(dir("error"));
+    error.start();
+    error.read(nullptr, 2);
+    error.pause();
+    assert(error.wasInterrupted());
+    std::cout << "Mock capture pause, fallback, interrupt, overflow and error passed.\n";
+
+    // Drive the actual writer thread with accelerated input. The final
+    // callback straddles the limit and must be clipped to exactly five hours.
+    if (std::getenv("HEARTH_MIC_LONG_TEST")) {
+        using namespace std::chrono;
+        Mic actual(dir("capture-limit"));
+        actual.start();
+        for (uint32_t i = 0; i < LIMIT / BLOCK; ++i) {
+            auto deadline = steady_clock::now() + seconds(10);
+            while (actual.status().captured - actual.status().saved > BLOCK * 2) {
+                assert(actual.status().recording && steady_clock::now() < deadline);
+                std::this_thread::sleep_for(microseconds(500));
+            }
+            assert(actual.status().recording);
+            actual.read(buf.data(), 2 * (BLOCK + (i == LIMIT / BLOCK - 1)));
+        }
+        actual.pause();
+        assert(std::string(actual.status().reason) == "limit" && !actual.wasInterrupted());
+        assert(actual.status().saved == LIMIT && scan(actual.dir).samples == LIMIT);
+        std::cout << "Five-hour mock capture limit passed.\n";
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     const std::string base = argv[1];
+    assert(std::abs(resampleTone(1000) - 8485) < 50);
+    assert(resampleTone(12000) < 50); // prevent aliasing to 4 kHz
+    capture(base);
 
     // Multiple pauses. AAC frames can cross arbitrary journal boundaries.
     auto clean = base + "/clean";
@@ -76,7 +173,30 @@ int main(int argc, char **argv) {
     assert(fs::file_size(killed + "/voice.wav") == HEADER + BLOCK * 4 + 123);
     fs::resize_file(killed + "/blocks.v1", sizeof(Entry) + 2);
     s = scan(killed);
+    assert(s.samples == BLOCK * 2 && s.damagedTail && !s.gap);
+    fs::remove(killed + "/blocks.mirror.v1"); // legacy recording
+    s = scan(killed);
     assert(s.samples == BLOCK && s.damagedTail && !s.gap);
+
+    // Lose or damage the primary index, then lose both. A lone canonical
+    // WAV may be previewed, never uploaded. A malformed WAV is not trusted.
+    auto repair = base + "/repair";
+    record(repair, {BLOCK, 16, 800, BLOCK});
+    Entry bad{UINT32_MAX, 19, 1};
+    File(repair + "/blocks.v1", O_RDWR).writeAt(&bad, sizeof(bad), sizeof(Entry));
+    s = scan(repair);
+    assert(s.samples == BLOCK * 2 + 816 && !s.gap && s.damagedTail);
+    checkPreview(repair, 0, s.samples, 1);
+    fs::remove(repair + "/blocks.v1");
+    s = scan(repair);
+    assert(s.samples == BLOCK * 2 + 816 && !s.gap && s.damagedTail);
+    fs::remove(repair + "/blocks.mirror.v1");
+    s = scan(repair);
+    assert(s.samples == BLOCK * 2 + 816 && s.gap && s.damagedTail);
+    checkPreview(repair, 0, s.samples, 1);
+    rejected([&] { checkDuration(s, 0); });
+    File(repair + "/voice.wav", O_RDWR).writeAt("INVALID", 7, 0);
+    assert(scan(repair).parts.empty());
 
     auto tail = base + "/tail";
     record(tail, {BLOCK, 3200});
@@ -155,5 +275,5 @@ int main(int argc, char **argv) {
         std::cout << "Five-hour synthetic PCM journal passed.\n";
     }
 
-    std::cout << "Recording journal, preview, space budget and AAC framing passed.\n";
+    std::cout << "Resampling, recording journal, index recovery, preview, space budget and AAC framing passed.\n";
 }

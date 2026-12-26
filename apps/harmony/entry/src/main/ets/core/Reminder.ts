@@ -40,3 +40,12 @@ export class ReminderClock {
     return bucket * 10;
   }
 }
+
+// Only a deliberate pause is resumable. An error always wins over the limit
+// in case the final block failed to persist at precisely five hours.
+export function recordingAction(reason: string, durationMs: number): string {
+  if (reason === 'interrupted') return 'recover'
+  if (reason === 'limit' || durationMs >= RECORDING_LIMIT_MS) return 'finish'
+  if (reason === 'paused') return 'pause'
+  return reason === 'recording' ? 'continue' : 'recover'
+}

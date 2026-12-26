@@ -87,24 +87,28 @@ struct Index {
     }
   }
 
+  private columns(): Columns { return new Columns(this.available, this.fold, this.tall) }
+
   private left(): number {
-    const cols = new Columns(this.available, this.fold)
-    return cols.gap > 1 ? cols.list : this.available >= 680 ? Math.round(this.available * 0.49) : 0
+    const cols = this.columns()
+    return cols.stacked || cols.gap > 1 || cols.extra > 0 ? cols.list : this.available >= 680 ? Math.round(this.available * 0.49) : 0
   }
 
   @Builder cover() {
     Image($r('app.media.login')).objectFit(ImageFit.Cover).width('100%')
-      .height(Math.max(130, Math.min(this.tall * (this.left() ? 0.72 : 0.38), this.left() ? 510 : 360)))
+      .height(this.columns().stacked ? this.left() - 42 : Math.max(130, Math.min(this.tall * (this.left() ? 0.72 : 0.38), this.left() ? 510 : 360)))
       .borderRadius({ topLeft: 220, topRight: 220, bottomLeft: 14, bottomRight: 14 }).clip(true)
   }
 
   @Builder welcome() {
-    Row() {
+    Flex({ direction: this.columns().stacked ? FlexDirection.Column : FlexDirection.Row, alignItems: ItemAlign.Center }) {
       if (this.left() > 0) {
         Column() {
           Column() { this.cover() }.constraintSize({ maxWidth: 450 }).width('100%')
-        }.width(this.left()).padding(26)
-        Blank().width(new Columns(this.available, this.fold).gap)
+        }.width(this.columns().stacked ? '100%' : this.left())
+          .height(this.columns().stacked ? this.left() : '100%').padding(20).flexShrink(0).justifyContent(FlexAlign.Center)
+        Column().width(this.columns().stacked ? '100%' : this.columns().gap)
+          .height(this.columns().stacked ? this.columns().gap : '100%').flexShrink(0)
       }
       Scroll() {
         Column({ space: 21 }) {
@@ -130,14 +134,18 @@ struct Index {
             note('录音前可选择个人或共同空间', green)
           }
         }.constraintSize({ maxWidth: 440 }).width('100%').padding({ left: 24, right: 24, top: 26, bottom: 26 })
-      }.layoutWeight(1).height('100%').scrollBar(BarState.Off)
+      }.flexGrow(1).flexBasis(0).alignSelf(ItemAlign.Stretch).scrollBar(BarState.Off)
+      if (this.columns().extra) {
+        Column().width(this.columns().stacked ? '100%' : this.columns().extra + this.columns().extraGap)
+          .height(this.columns().stacked ? this.columns().extra + this.columns().extraGap : '100%').flexShrink(0)
+      }
     }.width('100%').height('100%')
   }
 
   build() {
     Stack() {
       if (this.user) {
-        Home({ user: this.user, available: this.available, fold: this.fold,
+        Home({ user: this.user, tall: this.tall, available: this.available, fold: this.fold,
           onExit: (expired: boolean) => this.exit(expired),
           setBack: (handler: () => boolean) => { this.back = handler } })
       } else {

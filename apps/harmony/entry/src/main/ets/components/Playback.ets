@@ -19,6 +19,7 @@ const green = '#277059'
 export struct Playback {
   @Prop @Watch('sourceChanged') filePath: string = ''
   @Prop @Watch('sourceChanged') conversationId: string = ''
+  @Prop playOnOpen: boolean = false
   @Prop durationMs: number = 0
   @Prop bars: number[] = []
   @Prop @Watch('playSelection') selection: PlaySelection = { startMs: 0, endMs: 0, serial: 0 }
@@ -36,6 +37,10 @@ export struct Playback {
   private operation: number = 0
   private deadline: number = -1
   private stopAt: number = -1
+
+  aboutToAppear(): void {
+    if (this.playOnOpen && this.filePath) this.play(0)
+  }
 
   aboutToDisappear(): void {
     this.release()
@@ -192,51 +197,65 @@ export struct Playback {
     return this.drag >= 0 ? this.drag : this.positionMs
   }
 
+  @Builder
+  private jump(forward: boolean) {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph(forward ? $r('sys.symbol.goforward_10') : $r('sys.symbol.gobackward_10'))
+        .fontColor([green]).fontSize(22)
+    }.width(44).height(44).backgroundColor(Color.Transparent)
+    .enabled(!this.waiting && this.lengthMs() > 0)
+    .accessibilityText(forward ? '快进十秒并回听' : '快退十秒并回听')
+    .onClick(() => this.play(this.progress() + (forward ? 10000 : -10000)))
+  }
+
   build() {
     Column({ space: 8 }) {
-      Row({ space: 10 }) {
-        Button({ type: ButtonType.Circle }) {
-          if (this.waiting) {
-            LoadingProgress().height(24).width(24).color(Color.White)
-          } else {
-            SymbolGlyph(this.playing ? $r('sys.symbol.pause') : $r('sys.symbol.play_fill'))
-              .fontColor([Color.White]).fontSize(19)
-          }
-        }.width(44).height(44).backgroundColor(green)
-        .accessibilityText(this.waiting ? '取消加载' : (this.playing ? '暂停回听' : '回听原声'))
-        .onClick(() => this.toggle())
-        Column() {
-          Stack() {
-            if (this.bars.length) {
-              Row() {
-                ForEach(this.bars, (fraction: number, i: number) => {
-                  Column().height(3 + 21 * fraction).width('0.95%').borderRadius(2)
-                    .backgroundColor((i + 0.5) * this.lengthMs() < this.progress() * this.bars.length ? green : '#95B8A8')
-                }, (v: number, i: number) => i.toString() + '/' + v.toString())
-              }.width('100%').padding({ left: 8, right: 8 }).justifyContent(FlexAlign.SpaceBetween)
+      Column() {
+        Row() {
+          Text(clock(this.progress() / 1000)).fontSize(12).fontColor(green).fontWeight(FontWeight.Medium)
+            .layoutWeight(1).maxLines(1)
+          this.jump(false)
+          Button({ type: ButtonType.Circle }) {
+            if (this.waiting) {
+              LoadingProgress().height(24).width(24).color(Color.White)
+            } else {
+              SymbolGlyph(this.playing ? $r('sys.symbol.pause') : $r('sys.symbol.play_fill'))
+                .fontColor([Color.White]).fontSize(19)
             }
-            Slider({ min: 0, max: Math.max(1, this.lengthMs()), step: 1, value: this.progress() })
-              .width('100%').height(32).enabled(this.lengthMs() > 0)
-              .blockColor(this.bars.length ? '#BE7128' : green)
-              .blockSize(this.bars.length ? { width: 4, height: 26 } : { width: 13, height: 13 })
-              .trackColor(this.bars.length ? Color.Transparent : '#B8D5C8')
-              .selectedColor(this.bars.length ? Color.Transparent : green)
-              .accessibilityText('回听进度 ' + clock(this.progress() / 1000) + ' / ' + clock(this.lengthMs() / 1000))
-              .onChange((value: number, mode: SliderChangeMode) => {
-                if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                  this.drag = -1
-                  this.play(value)
-                } else {
-                  this.drag = value
-                }
-              })
+          }.width(44).height(44).backgroundColor(green)
+          .accessibilityText(this.waiting ? '取消加载' : (this.playing ? '暂停回听' : '回听原声'))
+          .onClick(() => this.toggle())
+          this.jump(true)
+          Text(clock(this.lengthMs() / 1000)).fontSize(12).fontColor('#5D736A')
+            .layoutWeight(1).maxLines(1).textAlign(TextAlign.End)
+        }.width('100%').padding({ left: 6, right: 6 })
+        Stack() {
+          if (this.bars.length) {
+            Row() {
+              ForEach(this.bars, (fraction: number, i: number) => {
+                Column().height(3 + 21 * fraction).width('0.95%').borderRadius(2)
+                  .backgroundColor((i + 0.5) * this.lengthMs() < this.progress() * this.bars.length ? green : '#95B8A8')
+              }, (v: number, i: number) => i.toString() + '/' + v.toString())
+            }.width('100%').padding({ left: 8, right: 8 }).justifyContent(FlexAlign.SpaceBetween)
           }
-          Row() {
-            Text(clock(this.progress() / 1000)).fontSize(12).fontColor(green).fontWeight(FontWeight.Medium)
-            Text(clock(this.lengthMs() / 1000)).fontSize(12).fontColor('#5D736A')
-          }.width('100%').justifyContent(FlexAlign.SpaceBetween).padding({ left: 6, right: 6 })
-        }.layoutWeight(1)
-      }.width('100%').padding({ top: 8, bottom: 9, left: 12, right: 12 })
+          Slider({ min: 0, max: Math.max(1, this.lengthMs()), step: 1, value: this.progress() })
+            .width('100%').height(32).enabled(this.lengthMs() > 0)
+            .blockColor(this.bars.length ? '#BE7128' : green)
+            .blockSize(this.bars.length ? { width: 4, height: 26 } : { width: 13, height: 13 })
+            .trackColor(this.bars.length ? Color.Transparent : '#B8D5C8')
+            .selectedColor(this.bars.length ? Color.Transparent : green)
+            .accessibilityText('回听进度 ' + clock(this.progress() / 1000) + ' / ' + clock(this.lengthMs() / 1000) +
+              (this.bars.length ? '，竖条表示各时段的发言占比' : ''))
+            .onChange((value: number, mode: SliderChangeMode) => {
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                this.drag = -1
+                this.play(value)
+              } else {
+                this.drag = value
+              }
+            })
+        }
+      }.width('100%').padding({ top: 7, bottom: 4, left: 6, right: 6 })
       .borderRadius(19).backgroundColor('#E4F1E5')
       if (this.error) {
         Text(this.error).fontSize(13).fontColor('#AA582D')

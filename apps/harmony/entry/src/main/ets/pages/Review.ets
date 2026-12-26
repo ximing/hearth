@@ -2,6 +2,7 @@ import { api, message, RequestError } from '../core/Api'
 import { clock, Detail, destinations, Member, Point, Sentence, Services, Space, statusLabel, when } from '../core/Model'
 import { canEdit, coverage, lineEdit, scope, titleDecision, titleLimit, titleOf, Transcript,
   TranscriptRow, updating, Voice } from '../core/ReviewState'
+import { validDestination } from '../core/SpaceState'
 import { Playback, PlaySelection } from '../components/Playback'
 import { Avatar } from '../components/Avatar'
 
@@ -26,7 +27,9 @@ export struct Review {
   @StorageProp('hearth.active') @Watch('visibilityChanged') active: boolean = true
   onRefresh: () => void = () => {}
   onClose: () => void = () => {}
-  onSettings: () => void = () => {}
+  @Prop fallbackPrivate: boolean = false
+  onSettings: (section: string) => void = () => {}
+  onTopic: (id: string, topic: string) => void = () => {}
   onSpaces: () => void = () => {}
   setBack: (handler: () => boolean) => void = () => {}
 
@@ -173,6 +176,7 @@ export struct Review {
 
   private done(token: number, next: Detail): void {
     if (token !== this.generation || next.id !== this.conversationId) return
+    if (this.panel === 'title') this.onTopic(next.id, next.title)
     this.apply(next)
     this.panel = ''
     this.citation = ''
@@ -195,6 +199,18 @@ export struct Review {
     this.panel = this.panel === 'moveConfirm' ? 'move' : ''
     this.load()
     return true
+  }
+
+  private editTopic(): void {
+    if (!this.item || !canEdit(this.item) || this.busy) return
+    this.draft = titleOf(this.item.title) === '围炉时光' ? '' : this.item.title
+    this.conflict = ''
+    this.open('title')
+  }
+
+  private moveTopic(): void {
+    this.open('move')
+    this.onRefresh()
   }
 
   private rename(): void {
@@ -248,6 +264,11 @@ export struct Review {
 
   private move(): void {
     if (!this.item || !canEdit(this.item)) return
+    if (this.destination && !validDestination(null, this.destination, this.spaces)) {
+      this.panel = 'move'
+      this.error = '目标空间已变化，请重新选择。'
+      return
+    }
     this.change(async (token: number) => {
       const body: Move = { ids: [this.conversationId], spaceId: this.destination?.id ?? null }
       await api<Object>('/api/conversations/move', 'POST', body)
@@ -354,8 +375,16 @@ export struct Review {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
         Column({ space: 5 }) {
-          Text(titleOf(this.item!.title)).fontSize(23).lineHeight(32).fontWeight(FontWeight.Bold).fontColor(ink)
-            .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (canEdit(this.item!)) {
+            Row({ space: 6 }) {
+              Text(titleOf(this.item!.title)).fontSize(23).lineHeight(32).fontWeight(FontWeight.Bold).fontColor(ink)
+                .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+              SymbolGlyph($r('sys.symbol.pencil_line')).fontSize(16).fontColor([green])
+            }.accessibilityText('编辑话题，' + titleOf(this.item!.title)).onClick(() => this.editTopic())
+          } else {
+            Text(titleOf(this.item!.title)).fontSize(23).lineHeight(32).fontWeight(FontWeight.Bold).fontColor(ink)
+              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
           Text(when(this.item!.startedAt)).fontSize(13).fontColor(soft)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (titleOf(this.item!.title).length <= 8) {
@@ -367,7 +396,16 @@ export struct Review {
         if (this.canCollapse()) {
           this.link(this.expanded ? '收起详情' : '对话详情', () => { this.expanded = !this.expanded })
         }
+        if (!this.item!.readOnly) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(23).fontColor([green])
+          }.width(44).height(44).backgroundColor(Color.Transparent)
+          .accessibilityText('更多对话操作').enabled(!this.busy).onClick(() => this.open('actions'))
+        }
       }.width('100%')
+      if (this.fallbackPrivate && !this.item!.spaceId && !this.item!.readOnly) {
+        Text('原空间已失效，录音已保存到个人空间，仅你可见。').fontSize(14).lineHeight(21).fontColor(warm)
+      }
       if (!this.canCollapse() || this.expanded) {
         Column({ space: 7 }) {
           Row() {
@@ -390,15 +428,8 @@ export struct Review {
           if (!this.item!.readOnly) {
             Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
               if (canEdit(this.item!)) {
-                this.link('编辑话题', () => {
-                  this.draft = titleOf(this.item!.title) === '围炉时光' ? '' : this.item!.title
-                  this.conflict = ''
-                  this.open('title')
-                })
-                this.link('移动空间', () => {
-                  this.open('move')
-                  this.onRefresh()
-                })
+                this.link('编辑话题', () => this.editTopic())
+                this.link('移动空间', () => this.moveTopic())
               }
               this.link('删除对话', () => this.open('remove'), true)
             }
@@ -434,6 +465,7 @@ export struct Review {
       }.width('100%')
       Text('「' + row.line.text + '」').fontSize(15).lineHeight(24).fontColor(ink)
     }.width('100%').padding(14).borderRadius(15).alignItems(HorizontalAlign.Start)
+    .accessibilityText('回听 ' + clock(row.line.startMs / 1000) + '，' + row.voice.label + '，' + row.line.text)
     .backgroundColor(this.activeLine === row.line.id ? tint : '#FAEED7').onClick(() => this.play(row.line))
   }
 
@@ -523,7 +555,7 @@ export struct Review {
           this.quote(row)
         }.width('100%')
       })
-      this.link('管理家庭成员', () => this.onSettings())
+      this.link('管理家庭成员', () => this.onSettings('family'))
     }.width('100%')
   }
 
@@ -558,10 +590,13 @@ export struct Review {
                 .fontSize(14).fontWeight(FontWeight.Medium)
               Span(entry.item.line.text).fontColor(ink).fontSize(16)
             }.layoutWeight(1).lineHeight(26).padding({ left: 8, top: 12, bottom: 12 })
+            .accessibilityText('回听 ' + clock(entry.item.line.startMs / 1000) + '，' +
+              entry.item.voice.label + '，' + entry.item.line.text)
             .onClick(() => this.play(entry.item.line))
             if (!this.item!.readOnly) {
               Button('纠正').fontSize(13).fontColor(green).width(44).height(44).padding(0)
-                .backgroundColor(Color.Transparent).accessibilityText('纠正这一句')
+                .backgroundColor(Color.Transparent)
+                .accessibilityText('纠正 ' + clock(entry.item.line.startMs / 1000) + '，' + entry.item.voice.label + ' 的这一句')
                 .onClick(() => this.edit(entry.item.line, false))
             }
           }.width('100%').alignItems(VerticalAlign.Top)
@@ -629,7 +664,7 @@ export struct Review {
       })
     }
     if (!this.members.length) {
-      this.link('先添加家庭成员', () => this.onSettings())
+      this.link('先添加家庭成员', () => this.onSettings('family'))
     }
     this.confirm('确认修改', () => this.correction(), this.panel === 'speaker' || this.draft.trim().length > 0)
   }
@@ -673,7 +708,18 @@ export struct Review {
   private editor() {
     Scroll() {
       Column({ space: 16 }) {
-        if (this.panel === 'title') {
+        if (this.panel === 'actions') {
+          this.heading(titleOf(this.item!.title))
+          this.note(scope(this.item!))
+          if (canEdit(this.item!)) {
+            this.link('编辑话题', () => this.editTopic())
+            this.link('移动空间', () => this.moveTopic())
+          }
+          if (!updating(this.item!)) {
+            this.link(this.item!.summary ? '重做总结' : '继续处理', () => this.checkServices())
+          }
+          this.link('删除对话', () => this.open('remove'), true)
+        } else if (this.panel === 'title') {
           this.titleForm()
         } else if (this.panel === 'line' || this.panel === 'speaker') {
           this.lineForm()
@@ -686,7 +732,7 @@ export struct Review {
         } else if (this.panel === 'settings') {
           this.heading('还需要配置服务')
           this.note(this.item!.sentences.length ? '请为对话总结选择模型。' : '请先配置个人听悟凭据。')
-          this.confirm('去设置', () => this.onSettings())
+          this.confirm('去设置', () => this.onSettings(this.item!.sentences.length ? 'ai' : 'speech'))
         } else if (this.panel === 'retry') {
           this.heading(this.item!.sentences.length ? '重新生成总结？' : '重新处理录音？')
           this.note(destinations(this.settings, !!this.item!.sentences.length) + ' 请确认所有参与者已同意。')

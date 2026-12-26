@@ -4,7 +4,7 @@ import {
   draftFrom, editField, evaluate, validSchema, savedDraft, legacySchema, labelOf,
   optionPatch, providerInput, changed, visible
 } from '../entry/src/main/ets/core/SettingsModel.ts'
-import { pan, region } from '../entry/src/main/ets/core/Portrait.ts'
+import { pan, region, validSource } from '../entry/src/main/ets/core/Portrait.ts'
 import * as rn from '../../mobile/src/modelSchema.ts'
 import * as crop from '../../mobile/src/avatarCrop.ts'
 
@@ -101,4 +101,25 @@ test('avatar crop matches the RN viewport and cannot pan past any edge', () => {
       }
     }
   }
+})
+
+test('the editor shows errors on every invalid field, independent clears remove only those overrides', () => {
+  let draft = draftFrom({ temperature: 4, maxOutputTokens: 100, mode: 'off' })
+  const invalid = evaluate(schema, draft)
+  assert.deepEqual([...invalid.errors.keys()], [...rn.evaluateOptions(schema, draft).errors.keys()])
+  assert.equal(invalid.options, undefined)
+  assert.deepEqual([...invalid.errors.keys()], ['temperature', 'maxOutputTokens'])
+  draft = editField(schema, draft, 'temperature', '')
+  assert.deepEqual([...evaluate(schema, draft).errors.keys()], ['maxOutputTokens'])
+  draft = editField(schema, draft, 'maxOutputTokens', '8192')
+  assert.deepEqual(evaluate(schema, draft).options, { mode: 'off', maxOutputTokens: 8192 })
+  assert.equal(evaluate(schema, draftFrom({ level: 'high' })).errors.has('protocol'), true)
+})
+
+test('avatar picker rejects oversized sources before decoding and accepts both limits inclusively', () => {
+  const bytes = 32 * 1024 * 1024
+  assert.ok(validSource({ width: 10000, height: 5000 }, bytes))
+  assert.equal(validSource({ width: 10000, height: 5001 }, bytes), false)
+  assert.equal(validSource({ width: 256, height: 256 }, bytes + 1), false)
+  assert.equal(validSource({ width: 0, height: 1 }, bytes), false)
 })

@@ -2,8 +2,8 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { image } from '@kit.ImageKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
-import { loadPhoto } from '../core/Api'
-import { Crop, Size, pan, frame, region } from '../core/Portrait'
+import { loadPhoto, RequestError } from '../core/Api'
+import { Crop, Size, pan, frame, region, validSource } from '../core/Portrait'
 
 const green = '#277059'
 const ink = '#203C34'
@@ -24,7 +24,10 @@ async function readPortrait(uri: string): Promise<image.PixelMap> {
     const source = image.createImageSource(file.fd)
     try {
       const size = (await source.getImageInfo()).size
-      const factor = Math.min(1, 2048 / Math.max(size.width, size.height))
+      if (!validSource(size, (await fs.stat(file.fd)).size)) {
+        throw new RequestError(400, '照片过大，请选择不超过 32 MB 和 5000 万像素的图片。')
+      }
+      const factor = Math.min(1, 1600 / Math.max(size.width, size.height))
       const pixels = await source.createPixelMap({
         editable: true,
         desiredPixelFormat: image.PixelMapFormat.RGBA_8888,
@@ -71,105 +74,6 @@ async function avatarBytes(source: image.PixelMap, size: Size, crop: Crop): Prom
     }
   } finally {
     await pixels.release()
-  }
-}
-
-@CustomDialog
-struct PortraitDialog {
-  controller?: CustomDialogController
-  uri: string = ''
-  save: (photo: string) => void = () => {}
-  @State private pixels: image.PixelMap | undefined = undefined
-  @State private sourceSize: Size = { width: 1, height: 1 }
-  @State private crop: Crop = { x: 0, y: 0, zoom: 1 }
-  @State private diameter: number = 196
-  @State private busy: boolean = false
-  @State private error: string = ''
-  private start: Crop = { x: 0, y: 0, zoom: 1 }
-  private closed: boolean = false
-
-  aboutToAppear(): void {
-    this.open()
-  }
-
-  aboutToDisappear(): void {
-    this.closed = true
-    if (!this.busy) this.pixels?.release()
-  }
-
-  private async open(): Promise<void> {
-    try {
-      const pixels = await readPortrait(this.uri)
-      const size = (await pixels.getImageInfo()).size
-      if (this.closed) {
-        await pixels.release()
-        return
-      }
-      this.sourceSize = { width: size.width, height: size.height }
-      this.pixels = pixels
-    } catch {
-      this.error = '无法读取照片，请重新选择。'
-    }
-  }
-
-  private async submit(): Promise<void> {
-    if (this.closed || this.busy || !this.pixels) return
-    this.busy = true
-    try {
-      const data = await avatarBytes(this.pixels, this.sourceSize, this.crop)
-      if (!this.closed) {
-        this.save(data)
-        this.controller?.close()
-      }
-    } catch {
-      if (!this.closed) this.error = '照片处理失败，请更换照片后再试。'
-    } finally {
-      if (this.closed) this.pixels?.release()
-      else this.busy = false
-    }
-  }
-
-  build() {
-    Scroll() {
-      Column({ space: 12 }) {
-        Text('调整头像').fontSize(19).fontWeight(FontWeight.Bold).fontColor(ink)
-        if (this.pixels) {
-          Stack() {
-            Image(this.pixels).objectFit(ImageFit.Fill)
-              .width(frame(this.sourceSize, this.crop, this.diameter).width)
-              .height(frame(this.sourceSize, this.crop, this.diameter).height)
-              .translate({ x: this.crop.x * this.diameter, y: this.crop.y * this.diameter })
-          }.width(this.diameter).height(this.diameter).borderRadius(this.diameter / 2).clip(true)
-          .gesture(GestureGroup(GestureMode.Exclusive,
-            PinchGesture().onActionStart(() => { this.start = this.crop })
-              .onActionUpdate((event: GestureEvent) => {
-                this.crop = pan(this.sourceSize, this.start, this.start.zoom * event.scale)
-              }),
-            PanGesture().onActionStart(() => { this.start = this.crop })
-              .onActionUpdate((event: GestureEvent) => {
-                this.crop = pan(this.sourceSize, this.start, this.start.zoom, event.offsetX / this.diameter,
-                  event.offsetY / this.diameter)
-              })))
-          Text('拖动照片，捏合或滑动调整大小').fontSize(13).fontColor('#5D736A')
-          Slider({ min: 1, max: 4, step: 0.01, value: this.crop.zoom }).selectedColor(green).blockColor(green)
-            .onChange((v: number) => { this.crop = pan(this.sourceSize, this.crop, v) })
-        } else if (!this.error) {
-          LoadingProgress().width(32).height(32).color(green)
-        }
-        if (this.error) {
-          Text(this.error).fontColor('#AE3E34').fontSize(14)
-        }
-        Row({ space: 10 }) {
-          Button('取消').layoutWeight(1).fontColor(green).backgroundColor(mint)
-            .onClick(() => this.controller?.close())
-          Button('使用照片').layoutWeight(1).backgroundColor(green).enabled(!!this.pixels && !this.busy)
-            .onClick(() => this.submit())
-        }.width('100%')
-      }.width('100%').padding(20)
-        .onAreaChange((_old: Area, area: Area) => {
-          this.diameter = Math.min(224, Math.max(90, Number(area.width) - 48))
-        })
-    }.constraintSize({ maxHeight: '85%' }).width('100%')
   }
 }
 
@@ -223,6 +127,156 @@ export struct Avatar {
   }
 }
 
+@CustomDialog
+struct PortraitDialog {
+  controller?: CustomDialogController
+  name: string = ''
+  avatar: string = ''
+  color: string = mint
+  photoId?: string | null
+  memberId: string = ''
+  spaceId: string = ''
+  photo?: string | null
+  personal: boolean = false
+  save: (photo: string | null) => Promise<void> = async () => {}
+  setSaving: (busy: boolean) => void = () => {}
+  @State private removing: boolean = false
+  @State private pixels: image.PixelMap | undefined = undefined
+  @State private sourceSize: Size = { width: 1, height: 1 }
+  @State private crop: Crop = { x: 0, y: 0, zoom: 1 }
+  @State private diameter: number = 196
+  @State private busy: boolean = false
+  @State private error: string = ''
+  private start: Crop = { x: 0, y: 0, zoom: 1 }
+  private closed: boolean = false
+
+  aboutToDisappear(): void {
+    this.closed = true
+    if (!this.busy) this.pixels?.release()
+  }
+
+  private async pick(): Promise<void> {
+    if (this.closed || this.busy) return
+    this.error = ''
+    this.busy = true
+    try {
+      const options = new photoAccessHelper.PhotoSelectOptions()
+      options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE
+      options.maxSelectNumber = 1
+      const result = await new photoAccessHelper.PhotoViewPicker().select(options)
+      if (this.closed || !result.photoUris.length) return
+      const pixels = await readPortrait(result.photoUris[0])
+      let adopted = false
+      try {
+        const size = (await pixels.getImageInfo()).size
+        if (this.closed) return
+        const previous = this.pixels
+        this.sourceSize = { width: size.width, height: size.height }
+        this.crop = { x: 0, y: 0, zoom: 1 }
+        this.removing = false
+        this.pixels = pixels
+        adopted = true
+        await previous?.release()
+      } finally {
+        if (!adopted) await pixels.release()
+      }
+    } catch (error) {
+      if (!this.closed) this.error = error instanceof RequestError ? error.message : '无法读取照片，请重新选择。'
+    } finally {
+      if (this.closed) this.pixels?.release()
+      else this.busy = false
+    }
+  }
+
+  private async submit(): Promise<void> {
+    if (this.closed || this.busy || (!this.pixels && !this.removing)) return
+    this.busy = true
+    this.setSaving(true)
+    this.error = ''
+    try {
+      const data = this.pixels ? await avatarBytes(this.pixels, this.sourceSize, this.crop) : null
+      if (this.closed) return
+      await this.save(data)
+      this.setSaving(false)
+      if (!this.closed) this.controller?.close()
+    } catch (error) {
+      if (!this.closed) {
+        this.error = error instanceof RequestError ? error.message : '照片处理失败，请重试或更换照片。'
+      }
+    } finally {
+      this.setSaving(false)
+      if (this.closed) this.pixels?.release()
+      else this.busy = false
+    }
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Text(this.personal ? '我的头像' : '编辑头像').fontSize(19).fontWeight(FontWeight.Bold).fontColor(ink)
+        if (this.pixels) {
+          Stack() {
+            Image(this.pixels).objectFit(ImageFit.Fill)
+              .width(frame(this.sourceSize, this.crop, this.diameter).width)
+              .height(frame(this.sourceSize, this.crop, this.diameter).height)
+              .translate({ x: this.crop.x * this.diameter, y: this.crop.y * this.diameter })
+          }.width(this.diameter).height(this.diameter).borderRadius(this.diameter / 2).clip(true)
+          .gesture(GestureGroup(GestureMode.Exclusive,
+            PinchGesture().onActionStart(() => { this.start = this.crop })
+              .onActionUpdate((event: GestureEvent) => {
+                this.crop = pan(this.sourceSize, this.start, this.start.zoom * event.scale)
+              }),
+            PanGesture().onActionStart(() => { this.start = this.crop })
+              .onActionUpdate((event: GestureEvent) => {
+                this.crop = pan(this.sourceSize, this.start, this.start.zoom, event.offsetX / this.diameter,
+                  event.offsetY / this.diameter)
+              })))
+          Text('拖动照片，捏合或滑动调整大小').fontSize(13).fontColor('#5D736A')
+          Slider({ min: 1, max: 4, step: 0.01, value: this.crop.zoom }).selectedColor(green).blockColor(green)
+            .onChange((v: number) => { this.crop = pan(this.sourceSize, this.crop, v) })
+          Row({ space: 10 }) {
+            Button('−').fontColor(green).backgroundColor(mint).accessibilityText('缩小').width(44)
+              .onClick(() => { this.crop = pan(this.sourceSize, this.crop, this.crop.zoom - 0.25) })
+            Button('重置').fontColor(green).backgroundColor(mint).fontSize(14)
+              .onClick(() => { this.crop = { x: 0, y: 0, zoom: 1 } })
+            Button('＋').fontColor(green).backgroundColor(mint).accessibilityText('放大').width(44)
+              .onClick(() => { this.crop = pan(this.sourceSize, this.crop, this.crop.zoom + 0.25) })
+          }
+        } else {
+          Avatar({ name: this.name, avatar: this.avatar, color: this.color, diameter: Math.min(this.diameter, 144),
+            memberId: this.memberId, spaceId: this.spaceId, photoId: this.photoId,
+            photo: this.removing ? null : this.photo })
+          Text(this.removing ? '保存后将恢复默认头像。' : this.personal ?
+            '仅在围炉中显示，其他应用的头像不会改变。' : '照片会随资料一起保存。')
+            .fontSize(13).fontColor('#5D736A').textAlign(TextAlign.Center)
+        }
+        if (this.error) {
+          Text(this.error).fontColor('#AE3E34').fontSize(14)
+        }
+        if (this.busy) {
+          LoadingProgress().width(28).height(28).color(green)
+        }
+        if (this.pixels || this.removing) {
+          Button(this.personal ? '保存头像' : '使用此头像').width('100%').backgroundColor(green)
+            .onClick(() => this.submit())
+          Button('重新选择照片').width('100%').backgroundColor(mint).fontColor(green).onClick(() => this.pick())
+        } else {
+          Button('从相册选择').width('100%').backgroundColor(green).onClick(() => this.pick())
+          if (this.photo === undefined ? this.photoId : this.photo) {
+            Button('移除照片').width('100%').fontColor('#AE3E34').backgroundColor('#FBE7E2')
+              .onClick(() => { this.removing = true; this.error = '' })
+          }
+        }
+        Button('取消').fontColor(green).backgroundColor(Color.Transparent)
+          .onClick(() => this.controller?.close())
+      }.width('100%').padding(20).enabled(!this.busy)
+        .onAreaChange((_old: Area, area: Area) => {
+          this.diameter = Math.min(224, Math.max(90, Number(area.width) - 48))
+        })
+    }.constraintSize({ maxHeight: '85%' }).width('100%')
+  }
+}
+
 @Component
 export struct AvatarEditor {
   @Prop name: string = ''
@@ -234,52 +288,32 @@ export struct AvatarEditor {
   @Prop spaceId: string = ''
   @Prop photo: string | null | undefined = undefined
   onChange: (photo: string | null) => void = () => {}
+  onCommit?: (photo: string | null) => Promise<void>
   private dialog?: CustomDialogController
   private active: boolean = true
-  private picking: boolean = false
+  private saving: boolean = false
 
   aboutToDisappear(): void {
     this.active = false
     this.dialog?.close()
   }
 
-  private async pick(): Promise<void> {
-    if (this.picking || !this.active) return
-    this.picking = true
-    try {
-      const options = new photoAccessHelper.PhotoSelectOptions()
-      options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE
-      options.maxSelectNumber = 1
-      const result = await new photoAccessHelper.PhotoViewPicker().select(options)
-      if (!this.active || result.photoUris.length === 0) return
-      this.dialog = new CustomDialogController({
-        builder: PortraitDialog({ uri: result.photoUris[0], save: (data: string) => {
-          if (this.active) this.onChange(data)
-        } }),
-        autoCancel: true
-      })
-      this.dialog.open()
-    } catch {
-      if (this.active) this.getUIContext().getPromptAction().showToast({ message: '暂时无法选择照片，请稍后再试。' })
-    } finally {
-      this.picking = false
-    }
-  }
-
   private edit(): void {
-    if (!(this.photo === undefined ? this.photoId : this.photo)) {
-      this.pick()
-      return
-    }
-    this.getUIContext().showAlertDialog({
-      title: '编辑头像',
-      message: '移除照片后将使用表情或首字。',
-      buttons: [
-        { value: '选择照片', fontColor: green, action: () => { this.pick() } },
-        { value: '移除照片', fontColor: '#AE3E34', action: () => { if (this.active) this.onChange(null) } },
-        { value: '取消', action: () => {} }
-      ]
+    if (this.saving || !this.active) return
+    this.dialog = new CustomDialogController({
+      builder: PortraitDialog({
+        name: this.name, avatar: this.avatar, color: this.color, photoId: this.photoId,
+        memberId: this.memberId, spaceId: this.spaceId, photo: this.photo, personal: !!this.onCommit,
+        setSaving: (busy: boolean) => { this.saving = busy },
+        save: async (data: string | null) => {
+          if (!this.active) return
+          if (this.onCommit) await this.onCommit(data)
+          else this.onChange(data)
+        }
+      }),
+      onWillDismiss: (action: DismissDialogAction) => { if (!this.saving) action.dismiss() }
     })
+    this.dialog.open()
   }
 
   build() {

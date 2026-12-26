@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit'
-import { api, message, RequestError } from '../core/Api'
+import { api, RequestError } from '../core/Api'
 import { User, Space, Conversation, Member, Services, statusLabel, clock, when, Draft, destinations } from '../core/Model'
 import { audience, sameSpace, RecordItem, timeline, Fold, Columns } from '../core/Policy'
 import { Journal, preference } from '../core/Journal'
@@ -14,10 +14,17 @@ import { LocalReview } from './LocalReview'
 // A session can expire while a signed PUT is still in flight.
 const transfers = new Set<string>()
 
+interface TransferState {
+  id: string
+  progress: string
+  issue: string
+}
+
 @Component
 export struct Home {
   @Prop user: User
   @Prop available: number
+  @Prop tall: number
   @Prop fold: Fold
   setBack: (handler: () => boolean) => void = () => {}
   onExit: (expired: boolean) => void = () => {}
@@ -44,10 +51,12 @@ export struct Home {
   @State private draft: Draft = { title: '', memberIds: [], settingsVersion: null }
   @State private notice: string = ''
   @State private syncing: boolean = false
-  @State private progress: string = ''
-  @State private sending: string = ''
+  @State private jobs: TransferState[] = []
+  @State private fallback: string[] = []
   @State private issue: string = ''
-  @State private problemId: string = ''
+  private localSeq: number = 0
+  private retrying: boolean = false
+  private settingsGuard: (proceed: () => void) => void = (proceed: () => void) => proceed()
   @State private info: string = ''
   @State private ready: boolean = false
   private journal?: Journal
@@ -81,8 +90,9 @@ export struct Home {
   private focusChanged(): void {
     this.generation++
     this.syncing = false
-    if (this.screen === 'ritual') return
-    if (this.active) this.refresh()
+    if (this.active) {
+      if (this.screen !== 'ritual') this.refresh()
+    }
     else {
       this.automatic = false
       this.remote = this.remote.filter((row: Conversation) => !row.readOnly)
@@ -106,6 +116,15 @@ export struct Home {
     return false
   }
 
+  private navigate(proceed: () => void): void {
+    if (this.screen === 'settings') this.settingsGuard(proceed)
+    else proceed()
+  }
+
+  private tabTo(history: boolean): void {
+    this.navigate(() => { this.historyMode = history; this.show('') })
+  }
+
   private show(page: string, nested: boolean = false): void {
     if (this.preparing || this.screen === 'ritual') return
     if (nested && this.screen) this.stack.push(this.screen)
@@ -118,8 +137,10 @@ export struct Home {
 
   private review(id: string): void {
     if (this.screen === 'ritual' || this.preparing) return
-    this.detail = id
-    if (this.screen !== 'review') this.show('review')
+    this.navigate(() => {
+      this.detail = id
+      if (this.screen !== 'review') this.show('review')
+    })
   }
 
   private current(): Space | null {
@@ -141,6 +162,7 @@ export struct Home {
       const rows = await api<Conversation[]>('/api/conversations?shared=1')
       if (seq !== this.generation || query !== this.cloudSeq) return
       this.remote = rows
+      this.fallback = this.fallback.filter((id: string) => rows.some((row: Conversation) => row.id === id && !row.spaceId))
       this.offline = false
     } catch {
       if (seq !== this.generation || query !== this.cloudSeq) return
@@ -168,11 +190,13 @@ export struct Home {
     }
   }
 
-  private async reloadLocal(recover: boolean = false): Promise<void> {
-    if (!this.journal) return
+  private async reloadLocal(): Promise<void> {
+    if (!this.journal || !this.alive || this.screen === 'ritual') return
+    const seq = ++this.localSeq
     try {
-      const rows = await this.journal.list(recover)
-      if (this.alive && this.screen !== 'ritual') {
+      const rows = await this.journal.list(true)
+      if (seq === this.localSeq && this.alive && this.screen !== 'ritual') {
+        this.issue = ''
         this.local = rows
         this.ready = true
         if (this.journal.damaged) this.info = '部分录音的本机索引无法读取，已保留原声。'
@@ -186,7 +210,7 @@ export struct Home {
     this.syncing = true
     this.automatic = false
     if (manual) { this.held.clear(); this.info = '' }
-    await this.reloadLocal(!this.ready)
+    await this.reloadLocal()
     if (seq !== this.generation) return
     const network = Promise.all([this.loadCloud(seq), this.loadSpaces(seq),
       api<Member[]>('/api/members').then((rows: Member[]) => {
@@ -196,25 +220,52 @@ export struct Home {
         if (seq === this.generation) this.cfg = settings
       }).catch(() => { if (seq === this.generation) this.cfg = null })
     ])
+    const pending = this.resumeTransfers(seq)
     await network
     if (seq !== this.generation) return
     this.syncing = false
+    if (await pending && seq === this.generation && this.active) this.loadCloud(seq)
+  }
+
+  // Automatic retries stay sequential to avoid exhausting storage. Manual
+  // actions on other recordings take their own lock and never wait for HTTP.
+  private async resumeTransfers(seq: number): Promise<boolean> {
+    if (this.retrying) return false
+    this.retrying = true
+    try { return await this.runQueue(seq) } finally { this.retrying = false }
+  }
+
+  private async runQueue(seq: number): Promise<boolean> {
+    let changed = false
     for (const item of this.local) {
       if (seq !== this.generation || !this.active || !['', 'review'].includes(this.screen)) break
       if ((item.state === 'pending' && !this.held.has(item.id)) || item.state === 'deleting') {
         await this.transfer(item, false, item.state === 'deleting')
+        changed = true
       }
     }
+    return changed
+  }
+
+  private job(id: string): TransferState | undefined {
+    return this.jobs.find((job: TransferState) => job.id === id)
+  }
+
+  private updateJob(id: string, progress: string, issue: string = ''): void {
+    const next = this.jobs.filter((job: TransferState) => job.id !== id)
+    if (progress || issue) next.push({ id, progress, issue })
+    this.jobs = next
   }
 
   private async transfer(item: RecordItem, confirm: boolean, remove: boolean): Promise<void> {
-    if (!this.journal || this.sending || this.screen === 'ritual') return
+    const latest = this.item(item.id)
+    if (!this.journal || !this.alive || !latest || this.screen === 'ritual' ||
+      latest.state !== item.state || latest.durationMs !== item.durationMs || latest.phase !== item.phase) return
     const key = this.user.id + '/' + item.id
     if (transfers.has(key)) return
     transfers.add(key)
-    this.sending = item.id
-    this.progress = remove ? '正在删除' : '检查本机原声'
-    this.issue = ''
+    this.updateJob(item.id, remove ? '正在删除' : '检查本机原声')
+    let problem = ''
     this.held.delete(item.id)
     try {
       if (remove) {
@@ -222,33 +273,46 @@ export struct Home {
         this.cloudSeq++
         this.remote = this.remote.filter((r: Conversation) => r.id !== item.id)
       } else {
-        const result = await this.journal.send(item.id, confirm, (state: string) => { this.progress = state })
+        const result = await this.journal.send(item.id, confirm && item.state === 'recovered',
+          (state: string) => this.updateJob(item.id, state), item.durationMs)
         this.cloudSeq++
-        if (item.spaceId && !result.spaceId) this.info = '共同空间已失效，本次录音已存入个人空间。'
+        if (item.spaceId && !result.spaceId) {
+          this.info = '共同空间已失效，本次录音已存入个人空间。'
+          if (!this.fallback.includes(item.id)) this.fallback = [...this.fallback, item.id]
+        }
         this.remote = [result, ...this.remote.filter((r: Conversation) => r.id !== result.id)]
       }
     } catch (e) {
       if (e instanceof RequestError && e.status === 422) this.held.add(item.id)
-      this.issue = e instanceof RequestError ? e.message : '本机原声已保留，请检查存储和网络后重试。'
-      this.problemId = item.id
+      problem = e instanceof RequestError ? e.message : '本机原声已保留，请检查存储和网络后重试。'
     } finally {
       await this.reloadLocal()
       transfers.delete(key)
-      this.sending = ''
-      this.progress = ''
-      if (remove && this.screen === 'review' && this.detail === item.id) this.back()
+      this.updateJob(item.id, '', problem)
+      if (remove && !problem && this.screen === 'review' && this.detail === item.id) this.back()
     }
   }
 
-  private exporting(): boolean {
-    return this.progress.startsWith('正在导出原声') || this.progress === '检查本机原声' || this.progress === '正在核对文件'
+  private exportLabel(): string {
+    return this.jobs.find((job: TransferState) => job.progress.startsWith('正在导出原声') ||
+      job.progress === '检查本机原声' || job.progress === '正在核对文件')?.progress || ''
+  }
+
+  private renamed(id: string, title: string): void {
+    this.cloudSeq++
+    const target = this.remote.find((r: Conversation) => r.id === id)
+    if (target) {
+      target.title = title
+      this.remote = this.remote.slice()
+    }
   }
 
   private async begin(): Promise<void> {
-    if (this.preparing || this.syncing || !this.ready || this.exporting()) return
+    if (this.preparing || !this.ready || this.exportLabel()) return
     this.preparing = true
     const space = this.current()
     const revision = this.generation
+    const services = this.cfg
     try {
       if (space) {
         let fresh: Space[] = []
@@ -266,12 +330,13 @@ export struct Home {
       const draft: Draft = {
         title: this.topic.trim() || '围炉时光',
         memberIds: this.selected.filter((id: string) => this.members.some((m: Member) => m.id === id)),
-        settingsVersion: this.cfg?.version ?? null, spaceId: space?.id ?? null,
+        settingsVersion: services?.version ?? null, spaceId: space?.id ?? null,
         spaceName: space?.name ?? null, partnerName: space?.partnerName ?? null
       }
-      this.notice = audience(space) + ' ' + destinations(this.cfg)
+      this.notice = audience(space) + ' ' + destinations(services)
       this.draft = draft
       this.generation++
+      this.syncing = false
       this.screen = 'ritual'
     } finally { this.preparing = false }
   }
@@ -280,18 +345,23 @@ export struct Home {
     this.childBack = () => false
     this.stack = []
     this.screen = ''
+    this.automatic = false
     if (this.expired) { this.checkExpiry(); return }
     if (item) {
       this.local = [item, ...this.local.filter((r: RecordItem) => r.id !== item.id)]
       this.review(item.id)
       if (item.state === 'pending' && this.active) this.transfer(item, false, false)
+      else this.refresh()
     } else this.refresh()
   }
 
   private setup(): void {
-    this.topic = ''
-    this.selected = []
-    this.show('setup')
+    if (this.screen === 'setup') return
+    this.navigate(() => {
+      this.topic = ''
+      this.selected = []
+      this.show('setup')
+    })
   }
 
   private records(): Conversation[] {
@@ -307,7 +377,10 @@ export struct Home {
   }
 
   private label(row: Conversation): string {
-    if (this.sending === row.id) return this.progress
+    const job = this.job(row.id)
+    if (job?.progress) return job.progress
+    if (job?.issue) return '同步遇到问题 · 点此处理'
+    if (!row.spaceId && this.fallback.includes(row.id)) return '原空间失效，已转为个人 · ' + statusLabel(row.status)
     const local = this.item(row.id)
     if (local) {
       if (local.phase === 'held') return '云端已删除 · 等待确认'
@@ -351,25 +424,33 @@ export struct Home {
         Text(!this.spaceId ? '仅自己可见' : this.current()?.partnerName ? '与' + this.current()?.partnerName + '共享' :
           '日后加入的人可见').fontSize(12).fontColor(soft)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      link('切换 ›', () => this.show('spaces', nested))
+      link('切换 ›', () => this.navigate(() => this.show('spaces', nested)))
     }.padding({ left: 12, right: 6, top: 8, bottom: 8 }).width('100%').borderRadius(16)
-      .backgroundColor(Color.White).border({ width: 1, color: rule }).onClick(() => this.show('spaces', nested))
+      .backgroundColor(Color.White).border({ width: 1, color: rule }).onClick(() => this.navigate(() => this.show('spaces', nested)))
     if (this.spaceIssue) { note(this.spaceIssue, warm) }
   }
 
   @Builder intro() {
-    Image($r('app.media.home')).width('100%').aspectRatio(1.95).borderRadius(18).objectFit(ImageFit.Cover)
+    if (!this.columns().stacked) {
+      Image($r('app.media.home')).width('100%').aspectRatio(1.95).borderRadius(18).objectFit(ImageFit.Cover)
+    }
     Column({ space: 4 }) {
       heading('慢慢说，慢慢听')
       note('各自静心十分钟，再聊聊今天的心事。')
     }.alignItems(HorizontalAlign.Start)
     this.scope(false)
-    action(this.exporting() ? this.progress : '开始一次围炉', () => this.setup(), this.ready && !this.exporting())
-    ForEach(this.local.filter((r: RecordItem) => r.state === 'recovered' && !this.records().some((v: Conversation) => v.id === r.id)),
+    if (this.screen !== 'setup') {
+      action(this.exportLabel() || '开始一次围炉', () => this.setup(), this.ready && !this.exportLabel())
+    }
+    ForEach(this.local.filter((r: RecordItem) => ['pending', 'recovered'].includes(r.state) && !this.records().some((v: Conversation) => v.id === r.id)),
       (r: RecordItem) => {
-        Text('本机找回  ·  ' + r.title + '  ›').fontSize(15).fontColor(warm).padding(14).width('100%')
+        Text((this.job(r.id)?.progress || (this.job(r.id)?.issue ? '同步遇到问题' :
+          r.state === 'recovered' ? '本机找回' : '等待同步')) + '  ·  ' + r.title + '  ›').fontSize(15).fontColor(warm).padding(14).width('100%')
           .backgroundColor(cream).borderRadius(14).onClick(() => this.review(r.id))
-      }, (r: RecordItem) => r.id)
+      }, (r: RecordItem) => r.id + r.state)
+    if (this.local.some((r: RecordItem) => r.state === 'deleting')) {
+      note('部分对话等待删除，联网后会自动继续。也可以下拉刷新。', warm)
+    }
   }
 
   @Builder list() {
@@ -392,17 +473,13 @@ export struct Home {
               if (!this.all) { this.scope(false) }
             }
             if (this.offline) { note('暂时离线，仍可录音。联网后下拉刷新。', warm) }
-            if (this.issue) {
-              Text(this.issue).fontSize(14).fontColor(warm).onClick(() => {
-                if (this.item(this.problemId)) this.review(this.problemId)
-              })
-            }
+            if (this.issue) { note(this.issue, warm) }
             if (this.info) { note(this.info, warm) }
             if (!this.historyMode) {
               Row() {
                 Text('最近的对话').fontFamily('HearthSerif').fontSize(20).fontWeight(FontWeight.Bold).fontColor(ink)
                 Blank()
-                link('查看全部 ›', () => { this.historyMode = true; this.show('') })
+                link('查看全部 ›', () => this.tabTo(true))
               }.width('100%')
             }
             Column({ space: 3 }) {
@@ -417,9 +494,11 @@ export struct Home {
       }.layoutWeight(1).onRefreshing(() => this.refresh(true))
       Divider().color(rule)
       Row() {
-        this.tab('围炉', $r('sys.symbol.flame'), !this.historyMode && !['settings', 'review'].includes(this.screen), () => { this.historyMode = false; this.show('') })
-        this.tab('回顾', $r('sys.symbol.clock'), (this.historyMode && this.screen !== 'settings') || this.screen === 'review', () => { this.historyMode = true; this.show('') })
-        this.tab('我的', $r('sys.symbol.person'), this.screen === 'settings', () => { this.section = 'mine'; this.show('settings') })
+        this.tab('围炉', $r('sys.symbol.flame'), !this.historyMode && !['settings', 'review'].includes(this.screen), () => this.tabTo(false))
+        this.tab('回顾', $r('sys.symbol.clock'), (this.historyMode && this.screen !== 'settings') || this.screen === 'review', () => this.tabTo(true))
+        this.tab('我的', $r('sys.symbol.person'), this.screen === 'settings', () => {
+          if (this.screen !== 'settings') { this.section = 'mine'; this.show('settings') }
+        })
       }.height(62).width('100%').backgroundColor(Color.White)
     }.height('100%').width('100%')
   }
@@ -466,7 +545,7 @@ export struct Home {
             Text('大家已同意上述处理方式，静心提醒音结束后自动开始录音。').fontSize(14).fontColor(ink).lineHeight(22).layoutWeight(1)
           }.width('100%')
         }.alignItems(HorizontalAlign.Start).backgroundColor(Color.White).borderRadius(18).padding(16)
-        action('开始 10 分钟思考', () => this.begin(), !this.preparing && !this.syncing && !this.exporting())
+        action('开始 10 分钟思考', () => this.begin(), this.ready && !this.preparing && !this.exportLabel())
         note(this.automatic ? '思考期间不录音。请保持应用在前台。' : '未勾选时只提醒，等大家同意后再录音。')
       }.padding(21).width('100%').alignItems(HorizontalAlign.Start).enabled(!this.preparing)
     }.align(Alignment.Top).width('100%').height('100%')
@@ -485,10 +564,13 @@ export struct Home {
       this.setupPage()
     } else if (this.screen === 'settings') {
       Settings({ user: this.user, members: this.members, initialSection: this.section, spaceName: this.current()?.name || '个人空间',
+        onClose: () => { this.childBack = () => false; this.back() },
+        setGuard: (handler: (proceed: () => void) => void) => { this.settingsGuard = handler },
         onRefresh: () => this.refresh(), onLogout: () => this.onExit(false), onSpaces: () => this.show('spaces', true),
         setBack: (handler: () => boolean) => { this.childBack = handler } })
     } else if (this.screen === 'spaces') {
-      Spaces({ spaces: this.spaces, currentId: this.spaceId, records: this.remote,
+      Spaces({ spaces: this.spaces, syncing: this.syncing, spaceIssue: this.spaceIssue,
+        onPoll: () => { if (!this.syncing) this.refresh() }, currentId: this.spaceId, records: this.remote,
         onSelect: (id: string) => { this.choose(id); this.childBack = () => false; this.back() },
         onRefresh: () => { this.remote = []; this.refresh() }, setBack: (handler: () => boolean) => { this.childBack = handler } })
     } else if (this.screen === 'ritual') {
@@ -497,13 +579,15 @@ export struct Home {
     } else if (this.screen === 'review') {
       if (this.item(this.detail)) {
         LocalReview({ row: this.item(this.detail)!, dir: this.journal!.dir(this.detail),
-          progress: this.sending === this.detail ? this.progress : '', busy: !!this.sending,
-          issue: this.problemId === this.detail ? this.issue : '',
+          progress: this.job(this.detail)?.progress || '', busy: !!this.job(this.detail)?.progress,
+          issue: this.job(this.detail)?.issue || '',
           submit: (item: RecordItem, remove: boolean) => this.transfer(item, true, remove) })
       } else {
         Review({ conversationId: this.detail, members: this.members, spaces: this.spaces,
           onRefresh: () => this.refresh(), onClose: () => { this.childBack = () => false; this.back() },
-          onSettings: () => { this.section = 'mine'; this.show('settings', true) },
+          fallbackPrivate: this.fallback.includes(this.detail),
+          onTopic: (id: string, topic: string) => this.renamed(id, topic),
+          onSettings: (section: string) => { this.section = section; this.show('settings', true) },
           onSpaces: () => this.show('spaces', true), setBack: (handler: () => boolean) => { this.childBack = handler } })
       }
     } else {
@@ -512,7 +596,7 @@ export struct Home {
         heading('此刻，想和谁聊一聊？')
         note('从左侧选择对话回听，或邀请家人坐下来聊聊。')
         if (this.historyMode) {
-          action('开始一次围炉', () => this.setup(), this.ready && !this.exporting())
+          action('开始一次围炉', () => this.setup(), this.ready && !this.exportLabel())
         } else {
           link('查看全部对话 ›', () => { this.historyMode = true })
         }
@@ -520,20 +604,51 @@ export struct Home {
     }
   }
 
-  private columns(): Columns { return new Columns(this.available, this.fold) }
+  @Builder companion() {
+    Scroll() {
+      Column({ space: 18 }) {
+        Image($r('app.media.ritual')).width('100%').aspectRatio(1.55).borderRadius(18).objectFit(ImageFit.Cover)
+        if (this.screen === 'setup' || this.screen === 'ritual') {
+          heading(this.topic.trim() || '围炉时光')
+          note('在场的家人 · ' + this.selected.length + ' 位', green)
+          ForEach(this.members.filter((m: Member) => this.selected.includes(m.id)), (m: Member) => {
+            Row({ space: 12 }) {
+              Avatar({ name: m.name, memberId: m.id, avatar: m.avatar, color: m.color, photoId: m.photoId, diameter: 38 })
+              Text(m.name).fontColor(ink).fontSize(17)
+            }.width('100%').padding(10).borderRadius(16).backgroundColor(Color.White)
+          }, (m: Member) => m.id + m.name + m.photoId)
+          note(this.screen === 'ritual' ? this.notice : audience(this.current()))
+        } else {
+          heading('下一次围炉')
+          note(audience(this.current()))
+          note(destinations(this.cfg))
+          action('开始一次围炉', () => this.setup(), this.ready && !this.exportLabel())
+        }
+      }.padding(24).alignItems(HorizontalAlign.Start).width('100%')
+    }
+  }
+
+  private columns(): Columns { return new Columns(this.available, this.fold, this.tall) }
 
   build() {
-    Row() {
+    Flex({ direction: this.columns().stacked ? FlexDirection.Column : FlexDirection.Row }) {
       Stack() {
         if (this.screen === 'ritual') {
-          Column({ space: 18 }) {
-            Image($r('app.media.ritual')).width('100%').aspectRatio(1.52).objectFit(ImageFit.Cover).borderRadius(20)
-            heading(this.draft.title)
-            note(this.notice)
-          }.padding(24)
+          Scroll() {
+            Column({ space: 18 }) {
+              Image($r('app.media.ritual')).width('100%').aspectRatio(1.52).constraintSize({ maxHeight: 210 })
+                .objectFit(ImageFit.Cover).borderRadius(20)
+              heading(this.draft.title)
+              note(this.notice)
+            }.padding(24)
+          }.height('100%')
         } else { this.list() }
-      }.width(this.columns().list || '100%').height('100%').visibility(this.columns().list || !this.screen ? Visibility.Visible : Visibility.None)
-      Column().width(this.columns().gap).height('100%').backgroundColor(rule).visibility(this.columns().gap ? Visibility.Visible : Visibility.None)
+      }.width(this.columns().stacked ? '100%' : this.columns().list || '100%')
+        .height(this.columns().stacked ? this.columns().list : '100%').flexShrink(0)
+        .visibility(this.columns().list || !this.screen ? Visibility.Visible : Visibility.None)
+      Column().width(this.columns().stacked ? '100%' : this.columns().gap)
+        .height(this.columns().stacked ? this.columns().gap : '100%').flexShrink(0)
+        .backgroundColor(rule).visibility(this.columns().gap ? Visibility.Visible : Visibility.None)
       Column() {
         if (this.screen) {
           Row() {
@@ -545,7 +660,16 @@ export struct Home {
           Divider().color(rule)
         }
         Stack() { this.content() }.layoutWeight(1).width('100%').constraintSize({ maxWidth: 880 })
-      }.layoutWeight(1).height('100%').visibility(this.columns().list || this.screen ? Visibility.Visible : Visibility.None)
+      }.flexGrow(1).flexBasis(0).alignSelf(ItemAlign.Stretch)
+        .visibility(this.columns().list || this.screen ? Visibility.Visible : Visibility.None)
+      if (this.columns().extra) {
+        Column().width(this.columns().stacked ? '100%' : this.columns().extraGap)
+          .height(this.columns().stacked ? this.columns().extraGap : '100%').flexShrink(0).backgroundColor(rule)
+        Stack() {
+          if (this.columns().extra >= 240) { this.companion() }
+        }.width(this.columns().stacked ? '100%' : this.columns().extra)
+          .height(this.columns().stacked ? this.columns().extra : '100%').flexShrink(0)
+      }
     }.height('100%').width('100%').backgroundColor(paper)
   }
 }

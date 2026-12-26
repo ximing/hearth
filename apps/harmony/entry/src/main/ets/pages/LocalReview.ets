@@ -7,6 +7,7 @@ import { action, link, heading, note, warm, green, danger } from '../components/
 
 @Component
 export struct LocalReview {
+  @StorageProp('hearth.active') @Watch('visibilityChanged') active: boolean = true
   @Prop row: RecordItem
   @Prop @Watch('reset') dir: string
   @Prop progress: string = ''
@@ -21,6 +22,14 @@ export struct LocalReview {
 
   aboutToDisappear(): void { this.generation++ }
 
+  private visibilityChanged(): void {
+    // A preview prepared in the background must not start unexpectedly on return.
+    if (!this.active) {
+      this.generation++
+      this.loading = false
+    }
+  }
+
   private reset(): void {
     this.generation++
     this.file = ''
@@ -30,7 +39,7 @@ export struct LocalReview {
   }
 
   private async listen(part: number): Promise<void> {
-    if (this.loading) return
+    if (!this.active || this.loading) return
     this.file = ''
     this.error = ''
     this.loading = true
@@ -65,7 +74,8 @@ export struct LocalReview {
     if (seq !== this.generation || this.busy || item.id !== this.row.id) return
     this.getUIContext().showAlertDialog({
       title: remove ? '删除这次录音？' : '确认上传找回的原声？',
-      message: remove ? '本机原声及已同步的云端内容将永久删除。离线时将在联网后继续。' :
+      message: remove ? (item.md5 ? '本机原声及已同步的云端内容将永久删除。离线时将在联网后继续。' :
+        '所有本机录音片段都会永久删除，无法恢复。') :
         '仅上传已找回的 ' + savedDuration(item.durationMs) + '。' + scope + '按录音时的服务设置处理，请确认所有在场人同意。',
       primaryButton: { value: '保留在本机', action: () => {} },
       secondaryButton: { value: remove ? '删除' : '确认上传', action: () => {
@@ -89,6 +99,9 @@ export struct LocalReview {
         note(when(this.row.startedAt) + '  ·  ' + (this.row.spaceName || '个人空间'))
         if (this.row.state === 'deleting') {
           note('已记录删除请求。不会再上传这次录音，联网后继续删除。')
+          if (this.progress) { note(this.progress, green) }
+          if (this.issue) { note(this.issue, warm) }
+          if (!this.busy) { action('重试删除', () => this.submit(this.row, true)) }
         } else {
           note((this.row.state === 'recovered' ? '本机找回 ' : '本机已保存 ') + savedDuration(this.row.durationMs), green)
           if (this.row.phase === 'held') { note('云端找不到原会话，已停止自动上传。仅可手动恢复至个人空间。', warm) }
@@ -97,8 +110,9 @@ export struct LocalReview {
           if (this.row.gap) { note('原声有缺口，可分段回听。不会拼接或上传。', warm) }
           if (!this.row.parts) { note('未找到完整的录音片段，原文件已保留。', warm) }
           if (this.file) {
+            if (this.row.gap) { note('正在回听第 ' + (this.part + 1) + ' 段', green) }
             ForEach([this.part], (i: number) => {
-              Playback({ filePath: this.file, durationMs: this.row.gap ? 0 : this.row.durationMs })
+              Playback({ filePath: this.file, playOnOpen: true, durationMs: this.row.gap ? 0 : this.row.durationMs })
             }, (i: number) => this.dir + i.toString())
           }
           ForEach(this.parts(), (i: number) => {

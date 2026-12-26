@@ -5,6 +5,7 @@ export interface RecordingStatus {
   level: number
   warning: string
   recording: boolean
+  reason: string
 }
 
 export interface RecordingResult {

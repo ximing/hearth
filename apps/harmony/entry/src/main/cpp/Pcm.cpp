@@ -12,6 +12,7 @@ namespace hearth {
 namespace {
 constexpr char WAV[] = "/voice.wav";
 constexpr char INDEX[] = "/blocks.v1";
+constexpr char MIRROR[] = "/blocks.mirror.v1";
 static_assert(sizeof(Entry) == 12);
 
 uint32_t identity(const std::string &dir) {
@@ -25,27 +26,70 @@ uint32_t checksum(uint32_t id, const Entry &entry, const int16_t *samples) {
     return crc32(crc, reinterpret_cast<const Bytef *>(samples), entry.frames * 2);
 }
 
-void header(const File &file, uint32_t frames) {
+struct Wave {
     // OHOS ARM64 / x86_64 store little endian PCM and RIFF lengths.
-    struct Wave {
-        char riff[4] = {'R','I','F','F'};
-        uint32_t length;
-        char wave[8] = {'W','A','V','E','f','m','t',' '};
-        uint32_t fmtSize = 16;
-        uint16_t pcm = 1;
-        uint16_t channels = 1;
-        uint32_t rate = RATE;
-        uint32_t byteRate = RATE * 2;
-        uint16_t align = 2;
-        uint16_t bits = 16;
-        char data[4] = {'d','a','t','a'};
-        uint32_t bytes;
-    } h;
-    static_assert(sizeof(h) == HEADER);
-    h.bytes = frames * 2;
-    h.length = HEADER - 8 + h.bytes;
+    char riff[4] = {'R','I','F','F'};
+    uint32_t length;
+    char wave[8] = {'W','A','V','E','f','m','t',' '};
+    uint32_t fmtSize = 16;
+    uint16_t pcm = 1;
+    uint16_t channels = 1;
+    uint32_t rate = RATE;
+    uint32_t byteRate = RATE * 2;
+    uint16_t align = 2;
+    uint16_t bits = 16;
+    char data[4] = {'d','a','t','a'};
+    uint32_t bytes;
+    explicit Wave(uint32_t frames) : length(HEADER - 8 + frames * 2), bytes(frames * 2) {}
+};
+static_assert(sizeof(Wave) == HEADER);
+
+void header(const File &file, uint32_t frames) {
+    Wave h(frames);
     file.writeAt(&h, sizeof(h), 0);
     file.sync();
+}
+
+bool exists(const std::string &path) {
+    if (access(path.c_str(), F_OK) == 0) return true;
+    require(errno == ENOENT, READ_ERROR);
+    return false;
+}
+
+std::vector<Entry> loadIndex(const std::string &path, bool &damaged) {
+    if (!exists(path)) return {};
+    const File file(path, O_RDONLY);
+    const auto size = file.size();
+    if (size > 4 * 1024 * 1024) {
+        damaged = true;
+        return {};
+    }
+    if (size % sizeof(Entry)) damaged = true;
+    std::vector<Entry> entries(size / sizeof(Entry));
+    require(file.readAt(entries.data(), entries.size() * sizeof(Entry), 0), READ_ERROR);
+    return entries;
+}
+
+// If no index survives, a canonical WAV may still be listened to, but we
+// cannot authenticate its blocks or prove continuity. Never allow export.
+void salvageWav(const File &wav, Scan &s, std::vector<int16_t> &buf) {
+    Wave actual(0);
+    if (!wav.readAt(&actual, HEADER, 0)) return;
+    const auto size = wav.size();
+    if (size < HEADER + 2 || size > HEADER + LIMIT * 2 || actual.bytes > LIMIT * 2) return;
+    Wave expected(actual.bytes / 2);
+    if (std::memcmp(&actual, &expected, HEADER) != 0) return;
+    s.gap = true;
+    s.damagedTail = true;
+    s.parts.emplace_back();
+    const uint32_t total = (size - HEADER) / 2;
+    while (s.samples < total) {
+        Entry e{s.samples, std::min(BLOCK, total - s.samples), 0};
+        require(wav.readAt(buf.data(), e.frames * 2, HEADER + e.start * 2), READ_ERROR);
+        e.checksum = checksum(s.session, e, buf.data());
+        s.parts.back().push_back(e);
+        s.samples += e.frames;
+    }
 }
 } // namespace
 
@@ -101,9 +145,11 @@ int64_t secondsLeft(int64_t freeBytes, uint32_t samples) {
 
 Journal::Journal(const std::string &dir)
     : wav(dir + WAV, O_RDWR | O_CREAT | O_EXCL),
-      index(dir + INDEX, O_RDWR | O_CREAT | O_EXCL), session(identity(dir)) {
+      index(dir + INDEX, O_RDWR | O_CREAT | O_EXCL),
+      mirror(dir + MIRROR, O_RDWR | O_CREAT | O_EXCL), session(identity(dir)) {
     header(wav, 0);
     index.sync();
+    mirror.sync();
     syncDirectory(dir);
 }
 
@@ -115,7 +161,9 @@ void Journal::commit(const int16_t *samples, uint32_t frames) {
     wav.writeAt(samples, frames * 2, HEADER + start * 2);
     wav.sync();
     index.writeAt(&e, sizeof(e), sequence * sizeof(e));
+    mirror.writeAt(&e, sizeof(e), sequence * sizeof(e));
     index.sync();
+    mirror.sync();
     sequence++;
     saved = start + frames;
 }
@@ -136,23 +184,37 @@ void checkDuration(const Scan &source, uint32_t expectedMs) {
 Scan scan(const std::string &dir) {
     Scan s;
     s.session = identity(dir);
-    s.gap = access((dir + "/overflow").c_str(), F_OK) == 0;
-    require(s.gap || errno == ENOENT, READ_ERROR);
-    if (access((dir + INDEX).c_str(), F_OK) != 0 && errno == ENOENT) return s;
-    const File idx(dir + INDEX, O_RDONLY);
+    s.gap = exists(dir + "/overflow");
+    if (!exists(dir + WAV)) return s;
     const File wav(dir + WAV, O_RDONLY);
-    const int64_t size = idx.size();
-    // Reject unbounded input even if local storage has been corrupted.
-    require(size <= 4 * 1024 * 1024, READ_ERROR);
-    std::vector<Entry> entries(size / sizeof(Entry));
-    require(idx.readAt(entries.data(), entries.size() * sizeof(Entry), 0), READ_ERROR);
+    const auto entries = loadIndex(dir + INDEX, s.damagedTail);
+    const auto mirror = loadIndex(dir + MIRROR, s.damagedTail);
     std::vector<int16_t> buf(BLOCK);
+    if (entries.empty() && mirror.empty()) {
+        salvageWav(wav, s, buf);
+        return s;
+    }
+    // Older recordings have no mirror. Any repair from the backup must
+    // go through the explicit recovery flow, even when all CRCs match.
+    if (exists(dir + MIRROR) && entries.size() != mirror.size()) s.damagedTail = true;
     uint32_t end = 0;
     bool broken = false;
-    for (const Entry &e : entries) {
-        if (e.frames == 0 || e.frames > BLOCK || e.start < end || e.start > LIMIT - e.frames ||
-            !wav.readAt(buf.data(), e.frames * 2, HEADER + e.start * 2) ||
-            checksum(s.session, e, buf.data()) != e.checksum) {
+    auto valid = [&](const Entry &e) {
+        return e.frames > 0 && e.frames <= BLOCK && e.start >= end && e.start <= LIMIT - e.frames &&
+            wav.readAt(buf.data(), e.frames * 2, HEADER + e.start * 2) &&
+            checksum(s.session, e, buf.data()) == e.checksum;
+    };
+    for (size_t i = 0; i < std::max(entries.size(), mirror.size()); ++i) {
+        Entry e = i < entries.size() ? entries[i] : Entry{};
+        bool ok = valid(e);
+        if (i < mirror.size() && std::memcmp(&e, &mirror[i], sizeof(e)) != 0) {
+            s.damagedTail = true;
+            if ((!ok || e.start != end) && valid(mirror[i])) {
+                e = mirror[i];
+                ok = true;
+            }
+        }
+        if (!ok) {
             broken = true;
             continue;
         }
@@ -163,7 +225,7 @@ Scan scan(const std::string &dir) {
         end = e.start + e.frames;
         broken = false;
     }
-    s.damagedTail = broken || size % sizeof(Entry) || wav.size() != HEADER + end * 2;
+    s.damagedTail = s.damagedTail || broken || wav.size() != HEADER + end * 2;
     return s;
 }
 

@@ -44,6 +44,8 @@ export struct Settings {
   onRefresh: () => void = () => {}
   onLogout: () => void = () => {}
   onSpaces?: () => void
+  onClose: () => void = () => {}
+  setGuard: (handler: (proceed: () => void) => void) => void = () => {}
   setBack: (handler: () => boolean) => void = () => {}
 
   @State private section: string = 'mine'
@@ -71,11 +73,17 @@ export struct Settings {
     this.section = this.initialSection
     this.accountPhoto = this.user.photoId || null
     this.setBack(() => this.handleBack())
+    this.setGuard((proceed: () => void) => {
+      if (!this.alive || this.busy) return
+      if (this.section === 'parameters') this.leaveDraft(proceed)
+      else proceed()
+    })
     this.load()
   }
 
   aboutToDisappear(): void {
     this.alive = false
+    this.setGuard((proceed: () => void) => proceed())
     this.clearSecrets()
   }
 
@@ -146,14 +154,20 @@ export struct Settings {
     })
   }
 
-  private savePhoto(photo: string | null): void {
-    this.run(async () => {
+  private async savePhoto(photo: string | null): Promise<void> {
+    // Let the editor keep the crop until the server accepts it.
+    if (!this.alive || this.busy) throw new RequestError(409, '请稍后重试。')
+    this.busy = true
+    this.error = ''
+    try {
       const body: PhotoInput = { photo: photo }
       const result = await api<PhotoResult>('/api/me/photo', 'PUT', body)
       if (!this.alive) return
       this.accountPhoto = result.photoId
       this.onRefresh()
-    })
+    } finally {
+      if (this.alive) this.busy = false
+    }
   }
 
   private editMember(member?: Member): void {
@@ -191,6 +205,11 @@ export struct Settings {
       const updated = await api<SettingsData>('/api/settings/' + path, method, body)
       if (!this.alive) return
       this.config = updated
+      if (path === 'speech' && this.initialSection === 'speech') {
+        this.clearSecrets()
+        this.onClose()
+        return
+      }
       this.navigate(next)
       this.onRefresh()
     })
@@ -297,7 +316,7 @@ export struct Settings {
 
   private evaluation(): Evaluation {
     if (this.schema) return evaluate(this.schema, this.draft)
-    return { error: '' }
+    return { errors: new Map<string, string>() }
   }
 
   private dirty(): boolean {
@@ -352,7 +371,7 @@ export struct Settings {
   private account() {
     Row({ space: 14 }) {
       AvatarEditor({ name: this.user.name || '我', photoId: this.accountPhoto,
-        onChange: (data: string | null) => this.savePhoto(data) })
+        onCommit: (data: string | null) => this.savePhoto(data) })
       Column({ space: 6 }) {
         Text(this.user.name || '我的围炉').fontSize(25).fontFamily('HearthSerif').fontWeight(FontWeight.Bold)
           .fontColor(ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -577,7 +596,11 @@ export struct Settings {
         }.width('100%')
       } else {
         InputLine({ label: field.label + '  ' + fieldHint(field), text: valueOf(this.draft, field.key),
-          hint: labelOf(field, ''), update: (v: string) => this.fieldChanged(field.key, v), limit: 32 })
+          hint: labelOf(field, ''), update: (v: string) => this.fieldChanged(field.key, v), limit: 32,
+          clearable: true, numeric: true })
+      }
+      if (this.evaluation().errors.has(field.key)) {
+        Text(this.evaluation().errors.get(field.key) || '').fontSize(14).fontColor(danger).lineHeight(20)
       }
       if (field.description) {
         Text(field.description).fontColor(soft).fontSize(13).lineHeight(20)
@@ -620,6 +643,9 @@ export struct Settings {
         }.width('100%')
       }
       Text('实际协议 · ' + this.resolved()).fontSize(14).fontColor(green)
+      if (this.evaluation().errors.has('protocol')) {
+        Text(this.evaluation().errors.get('protocol') || '').fontSize(14).fontColor(danger)
+      }
       ForEach(this.schema.notes, (note: string) => {
         Note(note)
       })
@@ -637,9 +663,7 @@ export struct Settings {
       if (!this.visibleFields().length) {
         Note('此模型没有可调参数。')
       }
-      if (this.evaluation().error) {
-        Text(this.evaluation().error).fontSize(14).fontColor(danger)
-      }
+
       if (this.dirty()) {
         Action({ label: '撤销修改', quiet: true, tap: () => this.preview(this.stored()) })
       }
@@ -770,16 +794,25 @@ struct InputLine {
   @Prop secret: boolean = false
   @Prop hint: string = ''
   @Prop limit: number = 4096
+  @Prop clearable: boolean = false
+  @Prop numeric: boolean = false
   update: (value: string) => void = () => {}
 
   build() {
     Column({ space: 8 }) {
       Text(this.label).fontSize(14).fontColor(ink).fontWeight(FontWeight.Medium)
-      TextInput({ text: this.text, placeholder: this.hint }).width('100%').height(47)
-        .fontColor(ink).fontSize(16).placeholderColor(soft).borderRadius(13)
-        .backgroundColor('#FFFFFF').border({ width: 1, color: line }).padding({ left: 12, right: 12 })
-        .type(this.secret ? InputType.Password : InputType.Normal).enableAutoFill(false)
-        .maxLength(this.limit).onChange((v: string) => this.update(v))
+      Row({ space: 8 }) {
+        TextInput({ text: this.text, placeholder: this.hint }).layoutWeight(1).height(47)
+          .fontColor(ink).fontSize(16).placeholderColor(soft).borderRadius(13)
+          .backgroundColor('#FFFFFF').border({ width: 1, color: line }).padding({ left: 12, right: 12 })
+          .type(this.secret ? InputType.Password : this.numeric ? InputType.NUMBER_DECIMAL : InputType.Normal)
+          .enableAutoFill(false).accessibilityText(this.label)
+          .maxLength(this.limit).onChange((v: string) => this.update(v))
+        if (this.clearable && this.text.length > 0) {
+          Button('清除').fontSize(14).fontColor(green).backgroundColor(mint).height(44)
+            .accessibilityText('清除' + this.label + '，使用默认值').onClick(() => this.update(''))
+        }
+      }.width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

@@ -35,8 +35,8 @@ int64_t secondsLeft(int64_t freeBytes, uint32_t samples);
 void syncDirectory(const std::string &dir);
 
 // A contiguous WAV payload allows immediate replay without copying an entire
-// long recording. A sidecar of fixed-size entries is the authority for length,
-// ordering and integrity. Only a synced entry counts towards saved duration.
+// long recording. Each sidecar independently identifies and validates each
+// block. Only a synced entry counts towards saved duration.
 struct Entry {
     uint32_t start;
     uint32_t frames;
@@ -46,6 +46,7 @@ struct Entry {
 class Journal {
     File wav;
     File index;
+    File mirror;
     uint32_t session;
     uint32_t sequence = 0;
 public:

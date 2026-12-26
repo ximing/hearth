@@ -21,30 +21,64 @@ export function inviteCode(raw: string): string {
   return /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{16}$/.test(code) ? code : ''
 }
 
+export const callbackPrefix = 'hearth://auth/callback?'
+
 export function returnCode(link: string): string {
-  const match = /^hearth:\/\/auth\/callback\?code=(\d{8}|[a-zA-Z0-9_-]{43})$/.exec(link)
+  if (!link.startsWith(callbackPrefix)) return ''
+  const match = /^code=(\d{8}|[a-zA-Z0-9_-]{43})$/.exec(link.slice(callbackPrefix.length))
   return match ? match[1] : ''
 }
 
-export class Fold {
-  left: number = 0
-  width: number = 0
-  window: number = 0
+export interface Hinge {
+  start: number
+  size: number
 }
 
+export class Fold {
+  window: number = 0
+  tall: number = 0
+  vertical: Hinge[] = []
+  horizontal: Hinge[] = []
+}
+
+// Keep the same component tree while the axes or number of panels change.
+// On a tri-fold the third pane stays clear of the detail form and keyboard.
 export class Columns {
   list: number = 0
   gap: number = 0
-  constructor(width: number, fold: Fold) {
-    const actual = Math.abs(fold.window - width) < 4 && fold.left >= 280 &&
-      width - fold.left - fold.width >= 304 && fold.width > 0
-    if (actual) {
-      this.list = fold.left
-      this.gap = fold.width
+  stacked: boolean = false
+  extra: number = 0
+  extraGap: number = 0
+
+  constructor(width: number, fold: Fold, height: number = 0) {
+    if (height > 0 && Math.abs(fold.tall - height) < 4 &&
+      this.fit(height, fold.horizontal, 230, 250)) {
+      this.stacked = true
+    } else if (Math.abs(fold.window - width) < 4 && this.fit(width, fold.vertical, 280, 304)) {
+      return
     } else if (width >= 600) {
       this.list = Math.min(450, Math.max(280, Math.round(width * 0.40)))
       this.gap = 1
     }
+  }
+
+  private fit(size: number, creases: Hinge[], minimum: number, detail: number): boolean {
+    const hinges = creases.filter((h: Hinge) => h.size > 0 && h.start > 0 && h.start + h.size < size)
+      .sort((a: Hinge, b: Hinge) => a.start - b.start)
+    if (!hinges.length) return false
+    const first = hinges[0]
+    const last = hinges[hinges.length - 1]
+    const middle = last.start - first.start - first.size
+    if (first.start < minimum) return false
+    if (middle >= detail) {
+      this.extraGap = last.size
+      this.extra = size - last.start - last.size
+    } else if (size - last.start - last.size < detail) {
+      return false
+    }
+    this.list = first.start
+    this.gap = this.extra ? first.size : last.start + last.size - first.start
+    return true
   }
 }
 
@@ -114,7 +148,20 @@ export async function synchronize(item: RecordItem, port: SyncPort, confirmed: b
     }
   }
   if (!completeOnly) {
-    const destination = fresh ? item.spaceId ?? null : null
+    let destination = fresh ? item.spaceId ?? null : null
+    if (destination) {
+      // Offline before the first request is safe to retry. Once a shared
+      // creation may have reached the server, never recreate that share
+      // after a lost response, process exit or failed local receipt write.
+      const previous = await port.read()
+      if (previous) {
+        verify(port, item, previous)
+        if (previous.status !== 'uploading') return previous
+        destination = null
+      }
+      item.phase = 'creating'
+      port.persist(item)
+    }
     const result = await port.create(destination)
     verify(port, item, result.conversation)
     item.phase = 'issued'

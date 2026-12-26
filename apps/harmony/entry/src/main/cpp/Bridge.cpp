@@ -69,7 +69,9 @@ struct Job {
             current->pause();
             std::atomic_store(&active, std::shared_ptr<Mic>());
             result = scan(dir);
-            if (current->status().captured != result.samples) result.damagedTail = true;
+            // A stop may race the last status poll. Don't silently accept a
+            // clean-looking file when the device actually interrupted capture.
+            if (current->status().captured != result.samples || current->wasInterrupted()) result.damagedTail = true;
             if (current->hasGap()) result.gap = true;
         } else {
             throw std::runtime_error("不支持此录音操作。");
@@ -121,6 +123,7 @@ napi_value status(napi_env env, napi_callback_info info) {
     number(env, result, "savedMs", ms(s.saved));
     number(env, result, "level", s.level);
     boolean(env, result, "recording", s.recording);
+    napi_set_named_property(env, result, "reason", string(env, s.reason));
     napi_set_named_property(env, result, "warning", string(env, s.warning));
     return result;
 }

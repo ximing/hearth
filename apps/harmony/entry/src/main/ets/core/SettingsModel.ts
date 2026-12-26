@@ -58,7 +58,7 @@ export interface Schema {
   notes: string[]
 }
 export interface Draft { protocol: string; values: Record<string, string> }
-export interface Evaluation { error: string; options?: Options }
+export interface Evaluation { errors: Map<string, string>; options?: Options }
 
 function own<T>(record: Record<string, T> | undefined, key: string): T | undefined {
   if (record && Object.prototype.hasOwnProperty.call(record, key)) return record[key]
@@ -180,17 +180,22 @@ export function fieldHint(f: Field): string {
 }
 
 export function evaluate(schema: Schema, draft: Draft): Evaluation {
-  if (!schema.allowedProtocols.includes(draft.protocol)) return { error: '此模型不支持当前协议。请重新选择。' }
+  const errors = new Map<string, string>()
+  if (!schema.allowedProtocols.includes(draft.protocol)) errors.set('protocol', '此模型不支持当前协议。请重新选择。')
   const options: Options = draft.protocol === 'auto' ? {} : { protocol: draft.protocol }
   for (const [key, input] of Object.entries(draft.values)) {
     const field = schema.fields.find(f => f.key === key)
-    if (!field || !visible(field, draft)) return { error: '当前设置已失效，请恢复默认后重新选择。' }
+    if (!field || !visible(field, draft)) {
+      errors.set('protocol', '当前设置已失效，请恢复默认后重新选择。')
+      continue
+    }
     if (field.conflictsWith?.some(k => own(draft.values, k) !== undefined)) {
-      return { error: field.label + '与其他设置冲突，请重新选择。' }
+      errors.set(key, field.label + '与其他设置冲突，请重新选择。')
+      continue
     }
     if (field.type === 'enum') {
-      if (!field.values?.includes(input)) return { error: '请重新选择' + field.label + '。' }
-      options[key] = input
+      if (!field.values?.includes(input)) errors.set(key, '请重新选择' + field.label + '。')
+      else options[key] = input
       continue
     }
     const raw = input.trim().replace(/[，,。]/, '.')
@@ -199,11 +204,12 @@ export function evaluate(schema: Schema, draft: Draft): Evaluation {
       (field.type === 'integer' && !Number.isSafeInteger(value)) ||
       (field.minimum !== undefined && value < field.minimum) ||
       (field.maximum !== undefined && value > field.maximum)) {
-      return { error: '请核对' + field.label + '的数值，或留空使用默认值。' }
+      errors.set(key, '请核对' + field.label + '的数值，或留空使用默认值。')
+      continue
     }
     options[key] = value
   }
-  return { error: '', options }
+  return { errors, options: errors.size ? undefined : options }
 }
 
 export function changed(a: Draft, b: Draft): boolean {

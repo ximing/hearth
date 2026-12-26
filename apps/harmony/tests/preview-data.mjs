@@ -46,8 +46,8 @@ function edit(file, pattern, next) {
 }
 
 export function seed(folder, screen) {
-  assert.ok(['app', 'login', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused'].includes(screen),
-    'Expected login, home, history, review, transcript, setup, resize, timer or paused')
+  assert.ok(['app', 'login', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'tabletop', 'trifold'].includes(screen),
+    'Expected login, home, history, review, transcript, setup, resize, timer, paused, tabletop or trifold')
   const path = name => join(folder, 'entry/src/main/ets', name)
   const guest = ['app', 'login'].includes(screen)
   for (const name of ['build-profile.json5', 'oh-package.json5']) {
@@ -60,7 +60,7 @@ export function seed(folder, screen) {
   edit(join(folder, 'scripts/build.sh'), /^.*ohpm install.*$/m, '')
   writeFileSync(path('core/Capture.ets'), `
 export interface CaptureScan { durationMs: number; parts: number; gap: boolean; damagedTail: boolean }
-export interface CaptureStatus { durationMs: number; savedMs: number; level: number; warning: string; recording: boolean }
+export interface CaptureStatus { durationMs: number; savedMs: number; level: number; warning: string; recording: boolean; reason: string }
 export class Capture {
   constructor(dir: string) {}
   async start(): Promise<void> { throw new Error() }
@@ -98,7 +98,7 @@ export function logout(expired: boolean): void {}
 
   const home = path('pages/Home.ets')
   const ritual = ['timer', 'paused'].includes(screen)
-  const setup = screen === 'setup' || screen === 'resize'
+  const setup = ['setup', 'resize', 'tabletop', 'trifold'].includes(screen)
   const review = screen === 'review' || screen === 'transcript'
   edit(home, '@Component\nexport struct Home', 'let opened = false\n\n@Component\nexport struct Home')
   edit(home, /  aboutToAppear\(\): void \{[\s\S]*?\n  \}/, `  aboutToAppear(): void {
@@ -132,6 +132,14 @@ export function logout(expired: boolean): void {}
   }
   if (screen === 'transcript') {
     edit(path('pages/Review.ets'), 'this.apply(detail)', 'this.apply(detail)\n      this.tab = 1')
+  }
+
+  if (screen === 'tabletop' || screen === 'trifold') {
+    const fold = screen === 'tabletop'
+      ? { window: 440, tall: 840, vertical: [], horizontal: [{ start: 405, size: 26 }] }
+      : { window: 1180, tall: 780, vertical: [{ start: 380, size: 18 }, { start: 788, size: 20 }], horizontal: [] }
+    edit(path('pages/Index.ets'), '  aboutToAppear(): void {', `  aboutToAppear(): void {
+    this.fold = ${literal(fold)} as Fold`)
   }
 
   if (screen === 'resize') {

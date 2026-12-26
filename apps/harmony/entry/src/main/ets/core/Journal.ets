@@ -4,6 +4,7 @@ import { common } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
 import { api, upload, assertOwner, RequestError } from './Api'
 import { Capture, CaptureScan } from './Capture'
+import { encodeManifest, decodeManifest, finalize, needsReview } from './Manifest'
 import { Draft, Detail } from './Model'
 import { RecordItem, SyncPort, UploadResult, synchronize, eligible, holdPrivate } from './Policy'
 
@@ -59,7 +60,8 @@ export class Journal {
   write(row: RecordItem): void {
     assertOwner(this.owner)
     const path = this.dir(row.id) + '/record.json'
-    const bytes = new util.TextEncoder().encodeInto(JSON.stringify(row))
+    const body = encodeManifest(this.owner, row)
+    const bytes = new util.TextEncoder().encodeInto(body)
     const file = fs.openSync(path + '.next', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
     try {
       if (fs.writeSync(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error()
@@ -68,21 +70,33 @@ export class Journal {
       fs.closeSync(file)
     }
     fs.renameSync(path + '.next', path)
+    if (fs.readTextSync(path) !== body) throw new RequestError(422, '录音清单未写入，请检查存储。')
   }
 
   finish(row: RecordItem, scan: CaptureScan, interrupted: boolean): void {
-    row.durationMs = scan.durationMs
-    row.parts = scan.parts
-    row.gap = scan.gap
-    row.state = interrupted || scan.gap || !scan.durationMs || scan.damagedTail ? 'recovered' : 'pending'
+    finalize(row, scan, interrupted)
     this.write(row)
   }
 
   get(id: string): RecordItem {
     assertOwner(this.owner)
-    const row = JSON.parse(fs.readTextSync(this.dir(id) + '/record.json')) as RecordItem
-    if (row.id !== id) throw new RequestError(422, '本机录音索引不一致。')
-    return row
+    try { return decodeManifest(fs.readTextSync(this.dir(id) + '/record.json'), this.owner, id) }
+    catch { throw new RequestError(422, '本机录音清单异常，已隔离原件。') }
+  }
+
+  // First persist completion. Rename the entire directory before recursively
+  // deleting it so partial cleanup can never be mistaken for a live transfer.
+  private async discard(row: RecordItem): Promise<void> {
+    assertOwner(this.owner)
+    if (row.state !== 'done') {
+      row.state = 'done'
+      this.write(row)
+    }
+    const dir = this.dir(row.id)
+    try {
+      fs.renameSync(dir, dir + '.done')
+      await fs.rmdir(dir + '.done')
+    } catch { /* next list() resumes local cleanup only */ }
   }
 
   async list(recover: boolean): Promise<RecordItem[]> {
@@ -90,11 +104,19 @@ export class Journal {
     this.damaged = false
     for (const id of fs.listFileSync(this.root)) {
       try {
-        if (!uuid.test(id) || !fs.accessSync(this.dir(id) + '/record.json')) continue
+        if (id.endsWith('.done') && uuid.test(id.slice(0, -5))) {
+          assertOwner(this.owner)
+          try { await fs.rmdir(this.root + '/' + id) } catch {}
+          continue
+        }
+        if (!uuid.test(id)) continue
         const row = this.get(id)
+        if (row.state === 'done') { await this.discard(row); continue }
         if (recover && row.state === 'recording') {
           const scan = await Capture.scan(this.dir(id))
-          this.finish(row, scan, true)
+          finalize(row, scan, true)
+          // A full disk must not prevent playback of the surviving audio.
+          try { this.write(row) } catch { this.damaged = true }
         }
         if (row.state !== 'recording') list.push(row)
       } catch {
@@ -107,6 +129,7 @@ export class Journal {
 
   async remove(id: string): Promise<void> {
     const row = this.get(id)
+    if (row.state === 'done') { await this.discard(row); return }
     row.state = 'deleting'
     this.write(row)
     if (row.md5 && row.phase !== 'held') {
@@ -115,13 +138,23 @@ export class Journal {
       }
     }
     assertOwner(this.owner)
-    await fs.rmdir(this.dir(id))
+    await this.discard(row)
   }
 
-  // Caller holds a single transfer lock, including deletes, until this resolves.
-  async send(id: string, confirmed: boolean, report: (label: string) => void): Promise<Detail> {
+  // The caller serializes all uploads and deletes for this recording ID.
+  async send(id: string, confirmed: boolean, report: (label: string) => void, expectedMs: number): Promise<Detail> {
     const row = this.get(id)
-    if (!eligible(row, confirmed)) throw new RequestError(422, '请先检查原声。')
+    // A previous recovery scan may have run while the disk was full.
+    // Re-read the audio before accepting that specific recovery confirmation.
+    if (confirmed && row.state === 'recording') {
+      this.finish(row, await Capture.scan(this.dir(id)), true)
+    }
+    if (row.durationMs !== expectedMs || !eligible(row, confirmed)) throw new RequestError(422, '请先检查原声。')
+    const scan = await Capture.scan(this.dir(id))
+    if (needsReview(row, scan, confirmed)) {
+      this.finish(row, scan, true)
+      throw new RequestError(422, '原声校验结果有变化，已停止同步。请先回听本机录音。')
+    }
     report('正在导出原声')
     let path: string
     try { path = await Capture.prepare(this.dir(id), row.durationMs, report) } catch (e) {
@@ -148,7 +181,7 @@ export class Journal {
       throw e as Error
     }
     assertOwner(this.owner)
-    await fs.rmdir(this.dir(id))
+    await this.discard(row)
     return result
   }
 }

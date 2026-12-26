@@ -7,7 +7,7 @@ import { Capture } from '../core/Capture'
 import { Journal, preference } from '../core/Journal'
 import { RecordItem } from '../core/Policy'
 import { clock, Draft, remaining } from '../core/Model'
-import { ReminderClock, reminderKey, RECORDING_LIMIT_MS } from '../core/Reminder'
+import { ReminderClock, reminderKey, RECORDING_LIMIT_MS, recordingAction } from '../core/Reminder'
 import { whenHidden } from '../core/Lifecycle'
 import { action, link, heading, note, ink, green, mint, warm, soft } from '../components/Style'
 
@@ -45,6 +45,9 @@ export struct Ritual {
   @State private row: RecordItem | undefined = undefined
   private pool?: media.SoundPool
   private sound: number = -1
+  private hintPool?: media.SoundPool
+  private hint: number = -1
+  @State private denied: boolean = false
   private alive: boolean = true
   private interrupted: boolean = false
   private guard: number = 0
@@ -58,7 +61,8 @@ export struct Ritual {
     whenHidden(() => this.interrupt())
     this.keepAwake(true)
     try { this.reminder = preference(this.host(), reminderKey(this.journal!.owner)) !== 'off' } catch {}
-    this.loadTone()
+    this.loadTone('chime.wav', false)
+    this.loadTone('hearth_hint.wav', true)
     this.timer = setInterval(() => this.poll(), 150)
   }
 
@@ -69,7 +73,10 @@ export struct Ritual {
     clearInterval(this.timer)
     if (this.capture) this.capture.stop().catch(() => {})
     this.pool?.release().catch(() => {})
-    try { this.host().resourceManager.closeRawFd('chime.wav').catch(() => {}) } catch {}
+    this.hintPool?.release().catch(() => {})
+    for (const name of ['chime.wav', 'hearth_hint.wav']) {
+      try { this.host().resourceManager.closeRawFd(name).catch(() => {}) } catch {}
+    }
   }
 
   private async keepAwake(value: boolean): Promise<void> {
@@ -82,27 +89,38 @@ export struct Ritual {
     }
   }
 
-  private async loadTone(): Promise<void> {
+  private async loadTone(name: string, hint: boolean): Promise<void> {
     try {
       const pool = await media.createSoundPool(1, { usage: audio.StreamUsage.STREAM_USAGE_MUSIC, rendererFlags: 0 })
       if (!this.alive) { await pool.release(); return }
-      this.pool = pool
-      pool.on('loadComplete', (id: number) => { this.sound = id })
-      const file = await this.host().resourceManager.getRawFd('chime.wav')
+      if (hint) this.hintPool = pool
+      else this.pool = pool
+      pool.on('loadComplete', (id: number) => {
+        if (hint) this.hint = id
+        else this.sound = id
+      })
+      const file = await this.host().resourceManager.getRawFd(name)
       await pool.load(file.fd, file.offset, file.length)
-    } catch { this.sound = -1 }
+    } catch {}
   }
 
-  private async tone(): Promise<boolean> {
-    if (!this.pool || this.sound < 0 || !this.foreground()) return false
-    try { await this.pool.play(this.sound); return true } catch { return false }
+  private async tone(hint: boolean = false): Promise<boolean> {
+    const pool = hint ? this.hintPool : this.pool
+    const sound = hint ? this.hint : this.sound
+    if (!pool || sound < 0 || !this.foreground()) return false
+    try { await pool.play(sound); return true } catch { return false }
+  }
+
+  private pulse(): void {
+    if (this.phase !== 'ringing' || !this.foreground()) return
+    try { vibrator.startVibration({ type: 'time', duration: 170 }, { usage: 'notification' }).catch(() => {}) } catch {}
   }
 
   private async ring(): Promise<void> {
     this.phase = 'ringing'
-    if (this.foreground()) {
-      try { vibrator.startVibration({ type: 'time', duration: 240 }, { usage: 'notification' }).catch(() => {}) } catch {}
-    }
+    if (this.alerting) this.automatic = false
+    this.pulse()
+    setTimeout(() => this.pulse(), 280)
     const audible = await this.tone()
     setTimeout(() => {
       if (!this.alive || this.phase !== 'ringing') return
@@ -124,17 +142,26 @@ export struct Ritual {
       this.saved = state.savedMs
       this.warning = state.warning
       this.levels = [...this.levels.slice(1), state.level]
-      if (!state.recording) {
-        this.pause(state.warning || '录音已中断，请核对后继续。')
+      const next = recordingAction(state.reason, this.elapsed)
+      if (next === 'recover' || next === 'finish') {
+        this.interrupted = next === 'recover'
+        this.finish()
+        return
+      }
+      if (next === 'pause') {
+        this.pause(state.warning || '录音已暂停，请确认后继续。')
         return
       }
       const hit = this.clock.observe(this.elapsed, this.reminder && this.foreground())
       if (hit !== null) {
         this.minutes = hit
         this.ringUntil = Date.now() + 2600
-        this.tone()
+        this.tone(true)
       } else if (Date.now() > this.ringUntil) this.minutes = 0
-    } catch { this.pause('未能读取录音状态，请检查原声。') }
+    } catch {
+      this.interrupted = true
+      this.finish()
+    }
   }
 
   private interrupt(): void {
@@ -145,13 +172,25 @@ export struct Ritual {
     else if (this.phase === 'waiting') this.warning = '已离开过前台，到时请手动确认。'
   }
 
+  private async requestSettings(): Promise<void> {
+    if (this.busy || !this.foreground()) return
+    this.busy = true
+    try {
+      const result = await abilityAccessCtrl.createAtManager().requestPermissionOnSetting(this.host(), ['ohos.permission.MICROPHONE'])
+      this.denied = result[0] !== 0
+      this.warning = this.denied ? '尚未允许使用麦克风。' : '已允许使用麦克风，请确认后再开始录音。'
+    } catch { this.warning = '请在系统设置中允许围炉使用麦克风，再重试录音。' }
+    finally { this.busy = false }
+  }
+
   private async record(): Promise<void> {
     if (this.busy || this.phase !== 'ready' || !this.foreground() || !this.journal) return
     this.phase = 'starting'
     this.busy = true
     const guard = this.guard
     try {
-      if (!await permission(this.host())) {
+      this.denied = !await permission(this.host())
+      if (this.denied) {
         this.warning = '尚未取得麦克风权限，可在系统设置中允许围炉使用麦克风。'
         this.phase = 'ready'
         return
@@ -195,10 +234,13 @@ export struct Ritual {
       const state = this.capture.status()
       this.saved = state.savedMs
       this.elapsed = state.durationMs
+      const next = recordingAction(state.reason, this.elapsed)
+      if (next === 'recover') this.interrupted = true
     } catch {
       this.interrupted = true
       this.warning = '原声可能不完整，请结束并回听。'
     } finally { this.busy = false }
+    if (this.interrupted || this.elapsed >= RECORDING_LIMIT_MS) this.finish()
   }
 
   private async resume(): Promise<void> {
@@ -222,6 +264,8 @@ export struct Ritual {
     if (!this.row || this.busy) return
     this.busy = true
     this.phase = 'saving'
+    this.clock.stop()
+    this.minutes = 0
     try {
       const scan = this.capture ? await this.capture.stop() : await Capture.scan(this.journal!.dir(this.row.id))
       this.capture = undefined
@@ -239,7 +283,6 @@ export struct Ritual {
     if (this.alerting || this.busy) return
     if (this.phase === 'retry') { this.finish(); return }
     const recording = !!this.row
-    this.automatic = false
     this.alerting = true
     this.getUIContext().showAlertDialog({
       title: recording ? '结束这次对话？' : '取消这次围炉？',
@@ -247,6 +290,7 @@ export struct Ritual {
       primaryButton: { value: '返回', action: () => { this.alerting = false } },
       secondaryButton: { value: recording ? '结束并保存' : '取消计时', action: () => {
         this.alerting = false
+        if (!this.alive || this.phase === 'saving') return
         if (recording) this.finish()
         else this.onDone()
       } },
@@ -304,6 +348,7 @@ export struct Ritual {
             action('已想好，提前开聊', () => { this.automatic = false; this.phase = 'ready'; this.seconds = 0 }, true, true)
           } else if (this.phase === 'ready') {
             note(this.notice)
+            if (this.denied) { link('去设置麦克风权限', () => this.requestSettings()) }
             action('大家已同意，开始录音', () => this.record(), !this.busy)
           } else { note(this.phase === 'ringing' ? '时间到了' : '正在准备麦克风') }
           link('取消本次围炉', () => this.leave())

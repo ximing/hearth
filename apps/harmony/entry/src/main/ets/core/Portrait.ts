@@ -5,6 +5,12 @@ export interface Size { width: number; height: number }
 export interface Frame extends Size { x: number; y: number }
 export interface Region { x: number; y: number; size: Size }
 
+// Enforce the mobile input limits before allocating a decoded PixelMap.
+export function validSource(size: Size, bytes: number): boolean {
+  return bytes <= 32 * 1024 * 1024 && size.width > 0 && size.height > 0 &&
+    size.width * size.height <= 50000000
+}
+
 export function pan(size: Size, start: Crop, zoom: number, dx = 0, dy = 0): Crop {
   zoom = Math.min(4, Math.max(1, zoom))
   const scale = zoom / Math.min(size.width, size.height)

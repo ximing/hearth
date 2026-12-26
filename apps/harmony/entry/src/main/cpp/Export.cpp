@@ -7,6 +7,7 @@
 #include <multimedia/native_audio_channel_layout.h>
 #include <multimedia/player_framework/native_avbuffer.h>
 #include <multimedia/player_framework/native_avcodec_audiocodec.h>
+#include <multimedia/player_framework/native_avdemuxer.h>
 #include <multimedia/player_framework/native_avmuxer.h>
 #include <multimedia/player_framework/native_avsource.h>
 
@@ -16,6 +17,7 @@ using Codec = std::unique_ptr<OH_AVCodec, decltype(&OH_AudioCodec_Destroy)>;
 using Format = std::unique_ptr<OH_AVFormat, decltype(&OH_AVFormat_Destroy)>;
 using Muxer = std::unique_ptr<OH_AVMuxer, decltype(&OH_AVMuxer_Destroy)>;
 using Source = std::unique_ptr<OH_AVSource, decltype(&OH_AVSource_Destroy)>;
+using Demuxer = std::unique_ptr<OH_AVDemuxer, decltype(&OH_AVDemuxer_Destroy)>;
 using Buffer = std::unique_ptr<OH_AVBuffer, decltype(&OH_AVBuffer_Destroy)>;
 
 void check(OH_AVErrCode code) { require(code == AV_ERR_OK, CODEC_ERROR); }
@@ -30,21 +32,99 @@ Format format() {
     return result;
 }
 
+// Decode bounded windows, including EOS. Metadata alone can look valid after
+// the final media samples have been truncated. Times from the codec are in us.
+void decodeWindow(OH_AVDemuxer *demux, OH_AVFormat *audio, int64_t start, int64_t end) {
+    using namespace std::chrono;
+    Codec decoder(OH_AudioCodec_CreateByMime(OH_AVCODEC_MIMETYPE_AUDIO_AAC, false), OH_AudioCodec_Destroy);
+    require(decoder != nullptr, CODEC_ERROR);
+    auto codec = decoder.get();
+    check(OH_AudioCodec_Configure(codec, audio));
+    check(OH_AudioCodec_Prepare(codec));
+    check(OH_AudioCodec_Start(codec));
+
+    const auto frame = timestamp(AAC_FRAME);
+    const auto deadline = steady_clock::now() + seconds(15);
+    int count = 0;
+    int64_t lastInput = -1, lastDecoded = -1;
+    bool inputEnded = false;
+    for (;;) {
+        require(steady_clock::now() < deadline, CODEC_ERROR);
+        uint32_t index = 0;
+        bool pushed = false;
+        if (!inputEnded) {
+            auto code = OH_AudioCodec_QueryInputBuffer(codec, &index, 0);
+            if (code != AV_ERR_TRY_AGAIN_LATER) {
+                check(code);
+                auto in = OH_AudioCodec_GetInputBuffer(codec, index);
+                require(in != nullptr, CODEC_ERROR);
+                OH_AVCodecBufferAttr a{};
+                if (!end && count == 6) {
+                    a.flags = AVCODEC_BUFFER_FLAGS_EOS;
+                    a.pts = lastInput + frame;
+                    check(OH_AVBuffer_SetBufferAttr(in, &a));
+                } else {
+                    check(OH_AVDemuxer_ReadSampleBuffer(demux, 0, in));
+                    check(OH_AVBuffer_GetBufferAttr(in, &a));
+                }
+                inputEnded = (a.flags & AVCODEC_BUFFER_FLAGS_EOS) != 0;
+                if (!inputEnded) {
+                    require(a.size > 0 && a.pts > lastInput && count < 16, CODEC_ERROR);
+                    if (!count) require(a.pts >= start - frame - 2000 && a.pts <= start + 2000, CODEC_ERROR);
+                    lastInput = a.pts;
+                    ++count;
+                }
+                check(OH_AudioCodec_PushInputBuffer(codec, index));
+                pushed = true;
+            }
+        }
+        auto code = OH_AudioCodec_QueryOutputBuffer(codec, &index, pushed ? 0 : 3000);
+        if (code == AV_ERR_TRY_AGAIN_LATER) continue;
+        if (code == AV_ERR_STREAM_CHANGED) {
+            Format info(OH_AudioCodec_GetOutputDescription(codec), OH_AVFormat_Destroy);
+            require(info != nullptr, CODEC_ERROR);
+            continue;
+        }
+        check(code);
+        auto out = OH_AudioCodec_GetOutputBuffer(codec, index);
+        OH_AVCodecBufferAttr a{};
+        const bool ok = out && OH_AVBuffer_GetBufferAttr(out, &a) == AV_ERR_OK;
+        check(OH_AudioCodec_FreeOutputBuffer(codec, index));
+        require(ok, CODEC_ERROR);
+        if (a.size > 0 && !(a.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA)) lastDecoded = a.pts;
+        if (a.flags & AVCODEC_BUFFER_FLAGS_EOS) break;
+    }
+    check(OH_AudioCodec_Stop(codec));
+    require(inputEnded && count && lastDecoded >= 0, CODEC_ERROR);
+    if (end) require(lastInput + frame >= end - 2000 && lastDecoded + 2 * frame >= end - 2000, CODEC_ERROR);
+}
+
 void verify(const File &m4a, uint32_t samples) {
     Source source(OH_AVSource_CreateWithFD(m4a.fd, 0, m4a.size()), OH_AVSource_Destroy);
     require(source != nullptr, CODEC_ERROR);
     Format info(OH_AVSource_GetSourceFormat(source.get()), OH_AVFormat_Destroy);
     Format audio(OH_AVSource_GetTrackFormat(source.get(), 0), OH_AVFormat_Destroy);
     int64_t duration = 0;
-    int32_t rate = 0, channels = 0;
+    int32_t rate = 0, channels = 0, tracks = 0;
     const char *mime = nullptr;
     require(info && audio &&
+            OH_AVFormat_GetIntValue(info.get(), OH_MD_KEY_TRACK_COUNT, &tracks) && tracks == 1 &&
             OH_AVFormat_GetLongValue(info.get(), OH_MD_KEY_DURATION, &duration) && duration > 0 &&
-            std::abs(duration - timestamp(samples)) <= timestamp(4 * AAC_FRAME) &&
+            duration >= timestamp(samples) - 2000 && duration <= timestamp(samples + 4 * AAC_FRAME) + 2000 &&
             OH_AVFormat_GetIntValue(audio.get(), OH_MD_KEY_AUD_CHANNEL_COUNT, &channels) && channels == 1 &&
             OH_AVFormat_GetIntValue(audio.get(), OH_MD_KEY_AUD_SAMPLE_RATE, &rate) && rate == RATE &&
             OH_AVFormat_GetStringValue(audio.get(), OH_MD_KEY_CODEC_MIME, &mime) &&
             mime && std::strcmp(mime, OH_AVCODEC_MIMETYPE_AUDIO_AAC) == 0, CODEC_ERROR);
+    Demuxer demux(OH_AVDemuxer_CreateWithSource(source.get()), OH_AVDemuxer_Destroy);
+    require(demux && OH_AVFormat_SetIntValue(audio.get(), OH_MD_KEY_ENABLE_SYNC_MODE, 1) &&
+            OH_AVFormat_SetIntValue(audio.get(), OH_MD_KEY_AUDIO_SAMPLE_FORMAT, SAMPLE_S16LE), CODEC_ERROR);
+    check(OH_AVDemuxer_SelectTrackByID(demux.get(), 0));
+    const int64_t tail = duration - timestamp(10 * AAC_FRAME);
+    decodeWindow(demux.get(), audio.get(), 0, tail > 0 ? 0 : duration);
+    if (tail > 0) {
+        check(OH_AVDemuxer_SeekToTime(demux.get(), tail / 1000, SEEK_MODE_PREVIOUS_SYNC));
+        decodeWindow(demux.get(), audio.get(), tail, duration);
+    }
 }
 
 class Encoder {
