@@ -3,13 +3,15 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
 const testing = process.argv[2] === '--test'
-const hap = testing ? (process.argv[3] || 'entry/build/test/outputs/test/entry-test-unsigned.hap')
+const device = process.argv[2] === '--device'
+const hap = (testing || device) ? (process.argv[3] || (device ?
+  'entry/build/test/outputs/test/entry-device-unsigned.hap' : 'entry/build/test/outputs/test/entry-test-unsigned.hap'))
   : (process.argv[2] || 'entry/build/default/outputs/default/entry-default-unsigned.hap')
 const read = file => execFileSync('unzip', ['-p', hap, file], { maxBuffer: 32 * 1024 * 1024 })
 const { app, module } = JSON.parse(read('module.json'))
 const expected = JSON.parse(readFileSync('AppScope/app.json5', 'utf8')).app
-assert.equal(app.bundleName, testing ? 'plus.aimo.hearthos.test' : 'plus.aimo.hearthos')
-if (testing) assert.equal(app.buildMode, 'debug')
+assert.equal(app.bundleName, (testing || device) ? 'plus.aimo.hearthos.test' : 'plus.aimo.hearthos')
+if (testing || device) assert.equal(app.buildMode, 'debug')
 if (process.argv.includes('--release')) assert.equal(app.buildMode, 'release')
 assert.equal(app.versionCode, expected.versionCode)
 assert.equal(app.versionName, expected.versionName)
@@ -26,6 +28,7 @@ const scheme = testing ? 'hearth-test' : 'hearth'
 assert.ok(callbacks.length && callbacks.every(uri => uri.scheme === scheme))
 const abc = read('ets/modules.abc')
 assert.ok(abc.includes(scheme + '://auth/callback?'))
+if (device) assert.ok(!abc.includes('hearth-test://auth/callback?'))
 assert.ok(!abc.includes('/api/auth/oidc/dedicated/'))
 assert.ok(abc.includes('client=harmony'))
 assert.ok(abc.includes('https://beian.miit.gov.cn/'))

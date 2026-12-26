@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Columns, Fold, audience, sameSpace, inviteCode, returnCode, canMove, eligible, synchronize, timeline } from '../entry/src/main/ets/core/Policy.ts'
+import { Columns, Fold, audience, sameSpace, inviteCode, loginDigits, completePin, returnCode, canMove, eligible, synchronize, timeline } from '../entry/src/main/ets/core/Policy.ts'
 import { ReminderClock } from '../entry/src/main/ets/core/Reminder.ts'
 import { destinations, remaining, clock } from '../entry/src/main/ets/core/Model.ts'
 
@@ -199,4 +199,12 @@ test('a private first upload does not need a shared preflight', async () => {
   const port = server({ async complete() { return remote({ spaceId: null, status: 'done' }) } })
   await synchronize(item({ spaceId: null }), port, false)
   assert.deepEqual(port.events, [['create', null], 'issued', 'put', 'confirming'])
+})
+
+test('manual return auto-submits only a complete PIN and keeps leading zeroes', () => {
+  const pin = '01234567'
+  for (let i = 0; i < pin.length; i++) assert.equal(completePin(loginDigits(pin.slice(0, i))), false)
+  assert.equal(loginDigits('０１２３ ４５６７'), pin)
+  assert.equal(completePin(loginDigits(pin)), true)
+  for (const value of ['012345678', 'a1234567', '', '0123456.']) assert.equal(completePin(loginDigits(value)), false)
 })

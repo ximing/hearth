@@ -20,7 +20,7 @@
 
 | 入口 | 用法 |
 | --- | --- |
-| 统一账号 | 使用系统浏览器登录，回到 `hearth://auth/callback`。登录凭据和本次验证信息使用系统安全资产存储。备用码仅在发起登录的应用有效，90 秒过期。 |
+| 统一账号 | 使用系统浏览器登录，回到 `hearth://auth/callback`。登录凭据和本次验证信息使用系统安全资产存储。若浏览器未唤起围炉，手动切回并输入 8 位登录码。输满后自动登录，失败可点击「完成登录」重试。登录码仅在发起登录的设备和应用内有效，90 秒过期。 |
 | 空间 | 选择个人或共同空间，创建、改名、设置头像、生成与撤销邀请码、预览邀请、加入、批量移入移出、退出或解散。邀请前确认共享范围，等待加入时可刷新，前台每 12 秒自动核对。个人空间可一次收回多个共同空间的自有对话。加入后需主动切换。空间关系无法确认时新录音回到个人空间。 |
 | 对话回顾 | 按日期或话题搜索，筛选当前或全部空间。回听原声、拖动进度、前后跳转 10 秒、按发言人筛选逐字稿、定位总结依据。可从回顾直达家庭成员、听悟和总结模型设置。发起人可改话题、关联发言人、纠正单句、重试转写或总结、移动与删除。对方只读。 |
 | 我的 | 账号和家人头像可从相册选取、缩放、拖动裁剪、重选、重置和移除。头像上传失败后可直接重试。家庭档案与空间成员独立。可配置、测试个人听悟及总结服务，维护供应商、模型路由、协议和动态参数。选项超过 10 个时，按名称或 ID 搜索，切换总结模型时还可按供应商筛选。 |
@@ -66,7 +66,8 @@ node scripts/check-hap.mjs
 从 `apps/harmony` 运行 `node scripts/test-hap.mjs`。脚本在临时工程中替换包名、显示名、服务地址和浏览器回调，编译后检查接口地址、权限、回调和原生库。测试产物为 `entry/build/test/outputs/test/entry-test-unsigned.hap`。使用 `node scripts/test-hap.mjs --prepare-only` 保留临时工程，在 DevEco Studio 中单独配置测试签名。
 
 - 正式包 `plus.aimo.hearthos` 使用 `https://hearth.aimo.plus` 和 `hearth://auth/callback`。
-- 测试包 `plus.aimo.hearthos.test` 使用 `http://localhost:13210` 和 `hearth-test://auth/callback`，独立保存登录态、录音及偏好。
+- 手机连接线上服务时运行 `node scripts/test-hap.mjs --device`，生成同一目录下的 `entry-device-unsigned.hap`。显示名、服务地址、回跳协议与正式版相同，仅换用独立包名。与本地联调包共用测试包名，不能同时安装。
+- 本地联调包 `plus.aimo.hearthos.test` 使用 `http://localhost:13210` 和 `hearth-test://auth/callback`，独立保存登录态、录音及偏好。
 - 先按仓库根目录的测试环境说明配置隔离的服务端。在仓库根目录执行 `MOBILE_REDIRECT_URI=hearth-test://auth/callback bash scripts/test-server.sh`，从装有 SDK 的终端执行 `hdc rport tcp:13210 tcp:13210` 连接本机服务。使用测试账号和测试存储。
 
 ## 验证

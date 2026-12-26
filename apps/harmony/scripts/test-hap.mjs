@@ -22,7 +22,7 @@ function editJson(path, edit) {
   writeFileSync(path, JSON.stringify(json, null, 2) + '\n')
 }
 
-export function prepareTestProject() {
+export function prepareTestProject({ device = false } = {}) {
   const project = mkdtempSync(join(tmpdir(), 'hearth-test-'))
   try {
     for (const name of ['hvigor/hvigor-config.json5', 'hvigorfile.ts', 'oh-package.json5', 'scripts/build.sh',
@@ -40,6 +40,9 @@ export function prepareTestProject() {
       assert.equal(app.bundleName, 'plus.aimo.hearthos')
       app.bundleName = 'plus.aimo.hearthos.test'
     })
+    // A phone testing the live server needs the same callback in the manifest,
+    // EntryAbility, and PIN parser. Keep all three identical to the release.
+    if (device) return project
     editJson(join(project, 'AppScope/resources/base/element/string.json'), ({ string }) => {
       string.find(row => row.name === 'app_name').value = '围炉测试'
     })
@@ -62,10 +65,12 @@ export function prepareTestProject() {
 }
 
 if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
-  const [arg] = process.argv.slice(2)
-  assert.ok(!arg || arg === '--prepare-only', 'Usage: node scripts/test-hap.mjs [--prepare-only]')
-  const project = prepareTestProject()
-  if (arg === '--prepare-only') {
+  const args = process.argv.slice(2)
+  assert.ok(args.every(a => ['--device', '--prepare-only'].includes(a)),
+    'Usage: node scripts/test-hap.mjs [--device] [--prepare-only]')
+  const device = args.includes('--device')
+  const project = prepareTestProject({ device })
+  if (args.includes('--prepare-only')) {
     console.log(project)
   } else {
     try {
@@ -73,10 +78,12 @@ if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
         cwd: project, stdio: 'inherit', env: { ...process.env, BUILD_MODE: 'debug' }
       })
       const hap = join(project, 'entry/build/default/outputs/default/entry-default-unsigned.hap')
-      execFileSync(process.execPath, ['scripts/check-hap.mjs', '--test', hap], { cwd: root, stdio: 'inherit' })
-      mkdirSync(dirname(output), { recursive: true })
-      cpSync(hap, output)
-      console.log(output)
+      execFileSync(process.execPath, ['scripts/check-hap.mjs', device ? '--device' : '--test', hap],
+        { cwd: root, stdio: 'inherit' })
+      const dest = device ? join(dirname(output), 'entry-device-unsigned.hap') : output
+      mkdirSync(dirname(dest), { recursive: true })
+      cpSync(hap, dest)
+      console.log(dest)
     } finally {
       rmSync(project, { recursive: true, force: true })
     }

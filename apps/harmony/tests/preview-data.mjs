@@ -46,13 +46,18 @@ function edit(file, pattern, next) {
 }
 
 export function seed(folder, screen) {
-  assert.ok(['app', 'login', 'consent', 'privacy', 'intro', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'recording', 'tabletop', 'trifold',
+  assert.ok(['app', 'login', 'pin-retry', 'pin-success', 'consent', 'privacy', 'intro', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'recording', 'tabletop', 'trifold',
     'parameters', 'choices', 'choices-empty', 'choices-back', 'choices-route', 'choices-edit'].includes(screen),
     'Expected login, home, history, review, transcript, setup, resize, timer, paused, recording, tabletop, trifold, parameters or choices')
   const path = name => join(folder, 'entry/src/main/ets', name)
+  const pin = screen === 'pin-retry' || screen === 'pin-success'
   const guest = ['app', 'login', 'consent', 'privacy', 'intro'].includes(screen)
   edit(path('pages/Index.ets'), 'this.consent = accepted(this.getUIContext().getHostContext() as common.UIAbilityContext)',
     'this.consent = ' + !guest)
+  if (pin) {
+    edit(path('pages/Index.ets'), 'if (this.consent) this.resume()', `if (this.consent) this.resume()
+      setTimeout(() => { this.enterPin('1234567'); this.enterPin('12345678') }, 350)`)
+  }
   if (['consent', 'privacy', 'intro'].includes(screen)) {
     edit(path('pages/Index.ets'), "private page: string = ''", "private page: string = '" + screen + "'")
   }
@@ -94,11 +99,11 @@ export async function api<T>(path: string, method: string = 'GET', body?: Object
 }
 export async function upload(url: string, path: string): Promise<void> { throw new Error() }
 export async function loadPhoto(photoId: string, memberId: string = '', spaceId: string = ''): Promise<string> { throw new Error() }
-export function restore(): User | null { return ${guest ? 'null' : literal(user) + ' as User'} }
-export function pendingLogin(): boolean { return false }
+export function restore(): User | null { return ${guest || pin ? 'null' : literal(user) + ' as User'} }
+export function pendingLogin(): boolean { return ${pin} }
 export function cancelLogin(): void {}
 export async function login(context: common.UIAbilityContext): Promise<void> { throw new Error() }
-export async function exchange(code: string): Promise<User> { throw new Error() }
+export async function exchange(code: string): Promise<User> { ${screen === 'pin-success' ? 'return ' + literal(user) + ' as User' : 'throw new Error()'} }
 export function logout(expired: boolean): void {}
 `)
 

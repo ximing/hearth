@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit'
 import { cancelLogin, exchange, login, logout, message, pendingLogin, restore } from '../core/Api'
 import { User } from '../core/Model'
-import { Fold, Columns, returnCode } from '../core/Policy'
+import { Fold, Columns, returnCode, loginDigits, completePin } from '../core/Policy'
 import { Notice, Registration, titleFor } from '../components/Notice'
 import { accepted, remember } from '../core/Privacy'
 import { Home } from './Home'
@@ -90,6 +90,13 @@ struct Index {
     this.warning = ''
   }
 
+  private enterPin(value: string): void {
+    if (!this.pending || this.busy) return
+    this.pin = loginDigits(value)
+    this.warning = ''
+    if (completePin(this.pin)) this.authorize(this.pin)
+  }
+
   private consume(): void {
     if (!this.callback || this.busy) return
     const raw = this.callback
@@ -120,7 +127,7 @@ struct Index {
         this.pin = ''
       }
     } catch (e) {
-      this.warning = message(e as Object)
+      this.warning = code ? '未能登录，请核对登录码或重新登录。' : message(e as Object)
     } finally {
       this.busy = false
       this.consume()
@@ -220,13 +227,23 @@ struct Index {
           }
           if (this.warning) { note(this.warning, warm) }
           if (this.pending) {
-            TextInput({ text: this.pin, placeholder: '········' }).type(InputType.Number).maxLength(8)
+            TextInput({ text: this.pin, placeholder: '8 位登录码' }).type(InputType.Number).maxLength(8).enabled(!this.busy)
               .textAlign(TextAlign.Center).height(56).fontSize(24).backgroundColor(Color.White)
-              .onChange((value: string) => { this.pin = value.replace(/\D/g, '') })
-            action('完成登录', () => this.authorize(this.pin), !this.busy && this.pin.length === 8)
+              .onChange((value: string) => this.enterPin(value))
+              .onSubmit(() => { if (completePin(this.pin)) this.authorize(this.pin) })
+            // Read state inside the component so a failed auto-submit immediately enables retry.
+            Button(this.busy ? '正在登录…' : '完成登录')
+              .fontSize(16).fontWeight(FontWeight.Medium).height(49).width('100%')
+              .backgroundColor(green).fontColor(Color.White)
+              .enabled(!this.busy && completePin(this.pin))
+              .opacity(!this.busy && completePin(this.pin) ? 1 : 0.5)
+              .onClick(() => { if (completePin(this.pin)) this.authorize(this.pin) })
             link('重新登录', () => this.cancel())
           } else {
-            action(this.busy ? '正在打开浏览器…' : '使用统一账号登录', () => this.authorize(''), !this.busy)
+            Button(this.busy ? '正在打开浏览器…' : '使用统一账号登录')
+              .fontSize(16).fontWeight(FontWeight.Medium).height(49).width('100%')
+              .backgroundColor(green).fontColor(Color.White).enabled(!this.busy)
+              .opacity(this.busy ? 0.5 : 1).onClick(() => this.authorize(''))
             Column({ space: 1 }) {
               Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
                 link('先了解围炉', () => this.read('intro'))

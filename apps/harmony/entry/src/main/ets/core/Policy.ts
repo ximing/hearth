@@ -23,6 +23,15 @@ export function inviteCode(raw: string): string {
 
 export const callbackPrefix = 'hearth://auth/callback?'
 
+export function loginDigits(value: string): string {
+  return value.replace(/[０-９]/g, (digit: string) => String(digit.charCodeAt(0) - 65296))
+    .replace(/[\s-]+/g, '')
+}
+
+export function completePin(value: string): boolean {
+  return /^[0-9]{8}$/.test(value)
+}
+
 export function returnCode(link: string): string {
   if (!link.startsWith(callbackPrefix)) return ''
   const match = /^code=(\d{8}|[a-zA-Z0-9_-]{43})$/.exec(link.slice(callbackPrefix.length))
