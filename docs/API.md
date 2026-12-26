@@ -101,3 +101,10 @@ A signed-in account may own or join multiple independent spaces. Each holds its 
 - `readOnly` indicates partner records. The partner may request detail and playback. Shared views include the conversation’s assigned speaker display names only, return `memberIds:[]`, `memberId:null` and `error:null`, and expose no account IDs, member photos, settings or edit history. All mutations remain owner-only, including when the partner created the space.
 - Omitting `spaceId` or providing null on creation makes a recording personal. On a new upload a stale or foreign space UUID falls back to personal storage. Inspect the returned `spaceId` to notify the user. Reusing an existing recording ID never changes its owner or destination. Only the move endpoint and explicit selection during space creation can reassign uploaded records. Invalid batch destinations and unauthorized or unuploaded records fail the entire operation. Moving to null returns records to personal storage.
 - Dissolving a space revokes invites, removes memberships and clears its destination on all recordings, including pending uploads and background jobs. New requests for partner data fail immediately. A previously issued signed playback URL may work for up to five minutes. Rejoining the same person in a new space does not restore access.
+
+## 公开说明与注销
+
+- `GET /privacy`、`GET /terms`、`GET /support` 返回无需登录的中文 HTML，正文与鸿蒙应用内离线文本一致。更新时同步修改 `apps/server/src/notices.ts` 的日期与内容，并复制到 `apps/harmony/entry/src/main/ets/core/Notices.ts`。
+- `POST /api/account/close` 仅接受已登录的当前账号。请求体为 `{"accountId":"当前用户 UUID","confirmation":"注销围炉"}`，必须先核对账号、明确展示不可恢复的影响并由用户主动确认。收到 `{"closed":true}` 后才可以清理本机相应账号的录音和偏好。超时或异常时不要推定成功，也不要自动重试。
+- 在一个事务中撤销围炉的全部会话与授权码、删除该账号的家庭档案和服务配置、解散共同空间、删除本人发起的对话和历史总结。对方发起的记录保留在其个人空间。统一身份服务及其他应用不受影响。再次使用统一登录会重新建立一个空账号。
+- 丢弃的云端录音只保留随机对象键至 `discarded_audio`。后台进程删除原声和暂存对象，超过 15 分钟上传签名时限后再复查一次。失败或进程重启时由租约超时恢复。已经发送至第三方的请求与其他设备离线保存的文件独立处理。

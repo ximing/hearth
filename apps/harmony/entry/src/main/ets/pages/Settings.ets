@@ -1,3 +1,6 @@
+import { common } from '@kit.AbilityKit'
+import { closeAccount, remember } from '../core/Privacy'
+import { Notice } from '../components/Notice'
 import { api, message, RequestError } from '../core/Api'
 import { User, Member } from '../core/Model'
 import { Avatar, AvatarEditor } from '../components/Avatar'
@@ -31,6 +34,8 @@ const presets: string[][] = [
   ['自定义', '', '']
 ]
 const titles: Record<string, string> = {
+  'safety': '隐私与账号', 'erase': '注销围炉账号', 'about': '关于围炉', 'privacy': '隐私政策',
+  'terms': '用户协议', 'support': '帮助与反馈',
   'mine': '我的', 'family': '家庭成员', 'member': '成员档案', 'speech': '语音转写',
   'ai': '总结模型', 'provider': '供应商设置', 'parameters': '模型参数与协议', 'route': '选择总结模型'
 }
@@ -43,6 +48,11 @@ export struct Settings {
   @Prop spaceName: string = '个人空间'
   onRefresh: () => void = () => {}
   onLogout: () => void = () => {}
+  onPrivacyExit: (closed: boolean, clean: boolean) => void = () => {}
+  transferring: () => boolean = () => false
+  setPrivacyBusy: (busy: boolean) => void = () => {}
+  @State private phrase: string = ''
+  private noticeParent: string = 'safety'
   onSpaces?: () => void
   onClose: () => void = () => {}
   setGuard: (handler: (proceed: () => void) => void) => void = () => {}
@@ -95,6 +105,8 @@ export struct Settings {
 
   private navigate(page: string): void {
     this.clearSecrets()
+    if (['terms', 'privacy', 'support'].includes(page)) this.noticeParent = this.section
+    this.phrase = ''
     this.section = page
     this.error = ''
     this.personPhoto = undefined
@@ -109,6 +121,8 @@ export struct Settings {
     if (this.section === 'parameters') this.leaveDraft(() => this.navigate('ai'))
     else if (this.section === 'provider' || this.section === 'route') this.navigate('ai')
     else if (this.section === 'member') this.navigate('family')
+    else if (this.section === 'erase') this.navigate('safety')
+    else if (['terms', 'privacy', 'support'].includes(this.section)) this.navigate(this.noticeParent)
     else this.navigate('mine')
     return true
   }
@@ -416,8 +430,74 @@ export struct Settings {
       Action({ label: '重新加载设置', tap: () => this.load(), quiet: true })
     }
     Note('个人空间仅自己可见。只有选入共同空间的对话才会分享。家庭成员档案用于标注发言，围炉不注册声纹。')
+    Column() {
+      OptionRow({ label: '隐私与账号', detail: '政策、撤回与注销', tap: () => this.navigate('safety') })
+      Divider().color(line)
+      OptionRow({ label: '关于围炉', detail: '使用帮助与反馈', tap: () => this.navigate('about') })
+    }.settingsPanel()
     Action({ label: '退出登录', remove: true, tap: () => {
       this.confirm('退出当前账号？', '重新登录该账号后，才能继续上传未完成的录音。', '退出登录', () => this.onLogout())
+    } })
+  }
+
+  private finishPrivacy(closed: boolean): void {
+    this.run(async () => {
+      if (closed && this.transferring()) throw new RequestError(409, '还有录音正在处理，请等传输完成后再注销。')
+      this.setPrivacyBusy(true)
+      try {
+        const host = this.getUIContext().getHostContext() as common.UIAbilityContext
+        if (closed) {
+          const clean = await closeAccount(host, this.user.id, this.phrase)
+          this.onPrivacyExit(true, clean)
+        } else {
+          await remember(host, false)
+          this.onPrivacyExit(false, true)
+        }
+      } catch (error) {
+        this.setPrivacyBusy(false)
+        throw error as Error
+      }
+    })
+  }
+
+  @Builder
+  private information() {
+    if (this.section === 'about') {
+      Column({ space: 10 }) {
+        Image($r('app.media.mark')).width(68).height(68)
+        Text('围炉').fontFamily('HearthSerif').fontSize(26).fontColor(ink)
+        Note('HarmonyOS 版　0.1.0')
+      }.width('100%').padding(16)
+    }
+    Column() {
+      OptionRow({ label: '隐私政策', detail: '信息收集与使用', tap: () => this.navigate('privacy') })
+      Divider().color(line)
+      OptionRow({ label: '用户协议', detail: '服务与使用约定', tap: () => this.navigate('terms') })
+      Divider().color(line)
+      OptionRow({ label: '帮助与反馈', detail: '联系开发者', tap: () => this.navigate('support') })
+    }.settingsPanel()
+    if (this.section === 'safety') {
+      SectionLabel('管理数据')
+      Note('可以在对话回顾中删除自己的录音，在「我的」编辑头像、家人资料和服务配置。单独关闭麦克风权限请前往系统设置。')
+      Action({ label: '撤回同意并退出本机', quiet: true, tap: () => {
+        this.confirm('撤回隐私政策同意？', '本机会退出登录并停止自动同步。已保存的数据和已发起的任务会保留。再次登录需重新同意。', '撤回同意', () => this.finishPrivacy(false))
+      } })
+      Action({ label: '注销围炉账号', remove: true, tap: () => this.navigate('erase') })
+    }
+  }
+
+  @Builder
+  private eraseAccount() {
+    SectionLabel('请核对当前账号　' + this.user.name)
+    Note('将退出所有设备，删除你的围炉资料、家人档案、服务配置、本人发起的全部对话及本机此账号未上传的录音。原声和临时文件将在后台清理。')
+    Note('所有共同空间都会解散，对方发起的对话会回到对方个人空间。不会注销其他应用使用的统一账号。再次登录会创建空白围炉账号。')
+    Note('其他设备的本机文件需在对应设备清理。已发给第三方的任务、备份及他人已另存的内容不会同步删除。')
+    Text('此操作无法撤销。请输入「注销围炉」确认。').fontColor(danger).fontSize(15).lineHeight(23)
+    TextInput({ text: this.phrase, placeholder: '注销围炉' }).height(50).backgroundColor(Color.White)
+      .onChange((v: string) => { this.phrase = v })
+    Action({ label: '保留账号', quiet: true, tap: () => this.navigate('safety') })
+    Action({ label: '继续注销', ready: this.phrase === '注销围炉', remove: true, tap: () => {
+      this.confirm('确认永久注销围炉账号？', '将删除本账号的围炉数据，包括未上传的本机录音。删除后无法恢复。', '永久注销', () => this.finishPrivacy(true))
     } })
   }
 
@@ -694,6 +774,12 @@ export struct Settings {
         Column({ space: 15 }) {
           if (this.section === 'mine') {
             this.account()
+          } else if (['privacy', 'terms', 'support'].includes(this.section)) {
+            Notice({ page: this.section })
+          } else if (this.section === 'erase') {
+            this.eraseAccount()
+          } else if (this.section === 'about' || this.section === 'safety') {
+            this.information()
           } else if (this.section === 'family') {
             this.family()
           } else if (this.section === 'member') {

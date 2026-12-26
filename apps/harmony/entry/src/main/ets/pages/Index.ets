@@ -2,6 +2,8 @@ import { common } from '@kit.AbilityKit'
 import { cancelLogin, exchange, login, logout, message, pendingLogin, restore } from '../core/Api'
 import { User } from '../core/Model'
 import { Fold, Columns, returnCode } from '../core/Policy'
+import { Notice, titleFor } from '../components/Notice'
+import { accepted, remember } from '../core/Privacy'
 import { Home } from './Home'
 import { action, link, note, green, paper, ink, warm } from '../components/Style'
 
@@ -10,6 +12,10 @@ import { action, link, note, green, paper, ink, warm } from '../components/Style
 struct Index {
   @StorageLink('hearth.link') @Watch('consume') callback: string = ''
   @StorageProp('hearth.fold') fold: Fold = new Fold()
+  @State private page: string = ''
+  @State private consent: boolean = false
+  private from: string = ''
+  private reader: Scroller = new Scroller()
   @State user: User | null = null
   @State pin: string = ''
   @State pending: boolean = false
@@ -24,13 +30,52 @@ struct Index {
       this.getUIContext().getFont().registerFont({ familyName: 'HearthSerif', familySrc: $rawfile('HearthSerif.otf') })
     } catch {}
     try {
+      this.consent = accepted(this.getUIContext().getHostContext() as common.UIAbilityContext)
+      if (this.consent) this.resume()
+    } catch (e) { this.warning = message(e as Object) }
+  }
+
+  private resume(): void {
+    try {
       this.user = restore()
       this.pending = !this.user && pendingLogin()
       this.consume()
     } catch (e) { this.warning = message(e as Object) }
   }
 
+  private read(page: string): void {
+    if (this.busy) return
+    this.from = this.page
+    this.page = page
+    if (this.from) this.reader.scrollTo({ xOffset: 0, yOffset: 0, animation: false })
+  }
+
+  private dismiss(): void {
+    if (this.busy) return
+    this.page = this.from
+    this.from = ''
+    if (this.page) this.reader.scrollTo({ xOffset: 0, yOffset: 0, animation: false })
+  }
+
+  private async accept(): Promise<void> {
+    if (this.busy || this.page !== 'consent') return
+    this.busy = true
+    try {
+      await remember(this.getUIContext().getHostContext() as common.UIAbilityContext, true)
+      this.consent = true
+      this.page = ''
+      this.from = ''
+      this.warning = ''
+    } catch {
+      this.warning = '无法保存隐私选择，请检查存储后重试。'
+      return
+    } finally { this.busy = false }
+    this.resume()
+    if (!this.user && !this.pending) this.authorize('')
+  }
+
   onBackPress(): boolean {
+    if (this.page) { this.dismiss(); return true }
     if (this.user) return this.back()
     if (!this.pending) return false
     this.cancel()
@@ -49,7 +94,7 @@ struct Index {
     if (!this.callback || this.busy) return
     const raw = this.callback
     this.callback = ''
-    if (this.user || !this.pending) return
+    if (!this.consent || this.user || !this.pending) return
     const code = returnCode(raw)
     if (code) this.authorize(code)
     else this.warning = '登录未完成，请重新授权。'
@@ -57,6 +102,7 @@ struct Index {
 
   private async authorize(code: string): Promise<void> {
     if (this.busy) return
+    if (!this.consent) { this.read('consent'); return }
     this.busy = true
     this.warning = ''
     try {
@@ -65,6 +111,8 @@ struct Index {
         this.pending = true
       } else {
         this.user = await exchange(code)
+        this.page = ''
+        this.from = ''
         this.pending = false
         this.pin = ''
       }
@@ -74,6 +122,19 @@ struct Index {
       this.busy = false
       this.consume()
     }
+  }
+
+  private privacyExit(closed: boolean, clean: boolean): void {
+    this.consent = false
+    this.pin = ''
+    this.pending = false
+    this.callback = ''
+    this.page = ''
+    this.from = ''
+    try { cancelLogin() } catch {}
+    this.exit(closed)
+    this.warning = closed ? (clean ? '围炉账号已注销。' : '围炉账号已注销。本机可能有残留文件，请在系统设置中清除应用数据。') :
+      '已撤回同意并退出本机。未上传的原声仍保留在本机。'
   }
 
   private exit(expired: boolean): void {
@@ -98,6 +159,38 @@ struct Index {
     Image($r('app.media.login')).objectFit(ImageFit.Cover).width('100%')
       .height(this.columns().stacked ? this.left() - 42 : Math.max(130, Math.min(this.tall * (this.left() ? 0.72 : 0.38), this.left() ? 510 : 360)))
       .borderRadius({ topLeft: 220, topRight: 220, bottomLeft: 14, bottomRight: 14 }).clip(true)
+  }
+
+  @Builder links() {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
+      link('隐私政策', () => this.read('privacy'))
+      link('用户协议', () => this.read('terms'))
+      if (!this.page) { link('帮助与反馈', () => this.read('support')) }
+    }.width('100%')
+  }
+
+  @Builder documentView() {
+    Column() {
+      Row() {
+        link('‹ 返回', () => this.dismiss())
+        Text(titleFor(this.page)).fontSize(20).fontWeight(FontWeight.Medium).fontColor(ink)
+          .textAlign(TextAlign.Center).layoutWeight(1)
+        Blank().width(64)
+      }.width('100%').padding({ top: 8, bottom: 6 })
+      Scroll(this.reader) {
+        Column({ space: 19 }) {
+          Notice({ page: this.page })
+          if (this.page === 'consent') {
+            this.links()
+            if (this.warning) { note(this.warning, warm) }
+            action('同意协议与隐私政策并继续', () => this.accept(), !this.busy)
+            action('暂不同意', () => this.dismiss(), !this.busy, true)
+          } else if (this.page === 'intro') {
+            action('返回首页', () => this.dismiss())
+          }
+        }.width('100%').constraintSize({ maxWidth: 600 }).padding({ left: 22, right: 22, top: 12, bottom: 32 })
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
+    }.width('100%').height('100%')
   }
 
   @Builder welcome() {
@@ -131,7 +224,10 @@ struct Index {
             link('重新登录', () => this.cancel())
           } else {
             action(this.busy ? '正在打开浏览器…' : '使用统一账号登录', () => this.authorize(''), !this.busy)
-            note('录音前可选择个人或共同空间', green)
+            Column({ space: 1 }) {
+              link('先了解围炉', () => this.read('intro'))
+              this.links()
+            }.width('100%')
           }
         }.constraintSize({ maxWidth: 440 }).width('100%').padding({ left: 24, right: 24, top: 26, bottom: 26 })
       }.flexGrow(1).flexBasis(0).alignSelf(ItemAlign.Stretch).scrollBar(BarState.Off)
@@ -147,7 +243,10 @@ struct Index {
       if (this.user) {
         Home({ user: this.user, tall: this.tall, available: this.available, fold: this.fold,
           onExit: (expired: boolean) => this.exit(expired),
+          onPrivacyExit: (closed: boolean, clean: boolean) => this.privacyExit(closed, clean),
           setBack: (handler: () => boolean) => { this.back = handler } })
+      } else if (this.page) {
+        this.documentView()
       } else {
         this.welcome()
       }

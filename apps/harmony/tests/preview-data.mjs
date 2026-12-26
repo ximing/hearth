@@ -46,10 +46,15 @@ function edit(file, pattern, next) {
 }
 
 export function seed(folder, screen) {
-  assert.ok(['app', 'login', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'tabletop', 'trifold'].includes(screen),
+  assert.ok(['app', 'login', 'consent', 'privacy', 'intro', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'tabletop', 'trifold'].includes(screen),
     'Expected login, home, history, review, transcript, setup, resize, timer, paused, tabletop or trifold')
   const path = name => join(folder, 'entry/src/main/ets', name)
-  const guest = ['app', 'login'].includes(screen)
+  const guest = ['app', 'login', 'consent', 'privacy', 'intro'].includes(screen)
+  edit(path('pages/Index.ets'), 'this.consent = accepted(this.getUIContext().getHostContext() as common.UIAbilityContext)',
+    'this.consent = ' + !guest)
+  if (['consent', 'privacy', 'intro'].includes(screen)) {
+    edit(path('pages/Index.ets'), "private page: string = ''", "private page: string = '" + screen + "'")
+  }
   for (const name of ['build-profile.json5', 'oh-package.json5']) {
     const file = join(folder, 'entry', name)
     const obj = JSON.parse(readFileSync(file, 'utf8'))

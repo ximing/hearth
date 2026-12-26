@@ -1,4 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
+import { discardAudio } from "./account.js";
 import { randomUUID } from "node:crypto";
 import { Fault } from "./base.js";
 import { type Db, first } from "./db.js";
@@ -222,6 +223,12 @@ export function run(db: Db, key: Buffer, storage: Storage, hours: number) {
         await db.execute(sql`UPDATE conversations SET deleted=true,due=now(),status='deleting',updated_at=now()
         WHERE status='uploading' AND updated_at<now()-interval '30 days' AND NOT deleted`);
         lastSweep = Date.now();
+      }
+      // Object storage failures must not starve transcription or summaries.
+      try {
+        if (await discardAudio(db, storage)) wait = 100;
+      } catch {
+        console.warn("Audio cleanup deferred");
       }
       if (await tick(db, key, storage, hours)) wait = 100;
     } catch {

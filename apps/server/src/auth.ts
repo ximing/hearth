@@ -26,6 +26,9 @@ export function registerAuth(app: FastifyInstance, db: Db, env: Config) {
   app.decorateRequest("userId", "");
   const publicPaths = new Set([
     "/health",
+    "/privacy",
+    "/terms",
+    "/support",
     "/api/auth/oidc/start",
     "/api/auth/oidc/callback",
     "/api/auth/oidc/mobile-exchange",

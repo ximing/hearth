@@ -28,6 +28,7 @@ export struct Home {
   @Prop fold: Fold
   setBack: (handler: () => boolean) => void = () => {}
   onExit: (expired: boolean) => void = () => {}
+  onPrivacyExit: (closed: boolean, clean: boolean) => void = () => {}
   @StorageProp('hearth.active') @Watch('focusChanged') active: boolean = true
   @StorageProp('hearth.expired') @Watch('checkExpiry') expired: boolean = false
   @State private members: Member[] = []
@@ -66,6 +67,7 @@ export struct Home {
   private alive: boolean = true
   private stack: string[] = []
   private held: Set<string> = new Set()
+  private privacyBusy: boolean = false
   private childBack: () => boolean = () => false
 
   private context(): common.UIAbilityContext {
@@ -100,7 +102,7 @@ export struct Home {
   }
 
   private checkExpiry(): void {
-    if (this.expired && this.screen !== 'ritual') this.onExit(true)
+    if (!this.privacyBusy && this.expired && this.screen !== 'ritual') this.onExit(true)
   }
 
   private back(): boolean {
@@ -205,7 +207,7 @@ export struct Home {
   }
 
   private async refresh(manual: boolean = false): Promise<void> {
-    if (this.screen === 'ritual' || !this.alive || !this.active) return
+    if (this.privacyBusy || this.screen === 'ritual' || !this.alive || !this.active) return
     const seq = ++this.generation
     this.syncing = true
     this.automatic = false
@@ -566,6 +568,13 @@ export struct Home {
       Settings({ user: this.user, members: this.members, initialSection: this.section, spaceName: this.current()?.name || '个人空间',
         onClose: () => { this.childBack = () => false; this.back() },
         setGuard: (handler: (proceed: () => void) => void) => { this.settingsGuard = handler },
+        onPrivacyExit: this.onPrivacyExit,
+        setPrivacyBusy: (busy: boolean) => {
+          this.privacyBusy = busy
+          if (busy) { this.generation++; this.syncing = false }
+          else this.checkExpiry()
+        },
+        transferring: () => Array.from(transfers).some((k: string) => k.startsWith(this.user.id + '/')),
         onRefresh: () => this.refresh(), onLogout: () => this.onExit(false), onSpaces: () => this.show('spaces', true),
         setBack: (handler: () => boolean) => { this.childBack = handler } })
     } else if (this.screen === 'spaces') {

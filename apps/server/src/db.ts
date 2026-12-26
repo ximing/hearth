@@ -81,6 +81,11 @@ ALTER TABLE conversations ADD COLUMN IF NOT EXISTS space_id uuid REFERENCES spac
 CREATE INDEX IF NOT EXISTS conversation_space ON conversations(space_id) WHERE space_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS conversation_history ON conversations(owner,started_at DESC);
 CREATE INDEX IF NOT EXISTS processing ON conversations(due) WHERE due IS NOT NULL;
+CREATE TABLE IF NOT EXISTS discarded_audio (
+ object_key text primary key, due timestamptz not null default now(), lease uuid,
+ sweep_after timestamptz not null default (now()+interval '20 minutes')
+);
+CREATE INDEX IF NOT EXISTS discarded_audio_due ON discarded_audio(due);
 CREATE TABLE IF NOT EXISTS summary_history (
  conversation_id uuid references conversations on delete cascade,
  created timestamptz not null default now(),source jsonb not null,summary jsonb not null
