@@ -18,10 +18,8 @@
       "launchType": "singleton",
       "skills": [
         { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
-        { "actions": [""], "uris": [{ "scheme": "hearth", "host": "auth" }] },
         {
-          "actions": ["ohos.want.action.viewData"],
-          "entities": ["entity.system.browsable"],
+          "actions": ["ohos.want.action.viewData", ""],
           "uris": [{ "scheme": "hearth", "host": "auth" }]
         }
       ]

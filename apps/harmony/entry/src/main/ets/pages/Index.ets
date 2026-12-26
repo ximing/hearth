@@ -15,7 +15,6 @@ struct Index {
   @State private page: string = ''
   @State private consent: boolean = false
   private from: string = ''
-  private dedicated: boolean = false
   private reader: Scroller = new Scroller()
   @State user: User | null = null
   @State pin: string = ''
@@ -72,7 +71,7 @@ struct Index {
       return
     } finally { this.busy = false }
     this.resume()
-    if (!this.user && !this.pending) this.authorize('', this.dedicated)
+    if (!this.user && !this.pending) this.authorize('')
   }
 
   onBackPress(): boolean {
@@ -98,13 +97,12 @@ struct Index {
     if (!this.consent || this.user || !this.pending) return
     const code = returnCode(raw)
     if (code) this.authorize(code)
-    else this.warning = '登录未完成，请重新授权。'
+    else { this.cancel(); this.warning = '登录未完成，请重新授权。' }
   }
 
-  private async authorize(code: string, dedicated: boolean = false): Promise<void> {
+  private async authorize(code: string): Promise<void> {
     if (this.busy) return
     if (!this.consent) {
-      this.dedicated = dedicated
       this.read('consent')
       return
     }
@@ -112,7 +110,7 @@ struct Index {
     this.warning = ''
     try {
       if (!code) {
-        await login(this.getUIContext().getHostContext() as common.UIAbilityContext, dedicated)
+        await login(this.getUIContext().getHostContext() as common.UIAbilityContext)
         this.pending = true
       } else {
         this.user = await exchange(code)
@@ -122,7 +120,7 @@ struct Index {
         this.pin = ''
       }
     } catch (e) {
-      this.warning = code ? '登录码无效、已过期或无法连接，请重新登录。' : '无法打开登录页，请检查浏览器后重试。'
+      this.warning = message(e as Object)
     } finally {
       this.busy = false
       this.consume()
@@ -216,9 +214,9 @@ struct Index {
           }
           if (!this.left() && !this.pending) { this.cover() }
           Column({ space: 8 }) {
-            Text(this.pending ? '输入登录码' : '留一点时间给彼此').fontSize(26).fontColor(ink)
+            Text(this.pending ? '等待浏览器登录' : '留一点时间给彼此').fontSize(26).fontColor(ink)
               .fontFamily('HearthSerif').fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
-            note(this.pending ? '请在 90 秒内填入浏览器显示的 8 位数字' : '先静心十分钟，再听听彼此的心里话。')
+            note(this.pending ? '浏览器登录后点「回到围炉」。若无法跳转，可在 90 秒内输入页面上的 8 位登录码。' : '先静心十分钟，再听听彼此的心里话。')
           }
           if (this.warning) { note(this.warning, warm) }
           if (this.pending) {
@@ -232,7 +230,6 @@ struct Index {
             Column({ space: 1 }) {
               Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
                 link('先了解围炉', () => this.read('intro'))
-                link('专用账号登录', () => this.authorize('', true))
               }.width('100%')
               this.links()
               Registration()

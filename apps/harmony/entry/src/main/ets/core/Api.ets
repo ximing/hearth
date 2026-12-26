@@ -101,13 +101,13 @@ export function loadPhoto(photoId: string, memberId: string = '', spaceId: strin
 
 function alias(name: string): asset.AssetMap {
   const map: asset.AssetMap = new Map()
-  map.set(asset.Tag.ALIAS, new util.TextEncoder().encodeInto('hearth.' + name))
+  map.set(asset.Tag.ALIAS, util.TextEncoder.create().encodeInto('hearth.' + name))
   return map
 }
 
 function save(name: string, value: string): void {
   const map = alias(name)
-  map.set(asset.Tag.SECRET, new util.TextEncoder().encodeInto(value))
+  map.set(asset.Tag.SECRET, util.TextEncoder.create().encodeInto(value))
   map.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_UNLOCKED)
   map.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE)
   asset.addSync(map)
@@ -155,15 +155,14 @@ export function cancelLogin(): void {
   clear('verifier')
 }
 
-export async function login(context: common.UIAbilityContext, dedicated: boolean = false): Promise<void> {
+export async function login(context: common.UIAbilityContext): Promise<void> {
   const verifier = hex((await cryptoFramework.createRandom().generateRandom(32)).data)
   const digest = cryptoFramework.createMd('SHA256')
-  await digest.update({ data: new util.TextEncoder().encodeInto(verifier) })
+  await digest.update({ data: util.TextEncoder.create().encodeInto(verifier) })
   const challenge = hex((await digest.digest()).data)
   save('verifier', verifier)
-  const start = dedicated ? '/api/auth/oidc/dedicated/start' : '/api/auth/oidc/start'
   try {
-    await context.openLink(origin + start + '?challenge=' + challenge, { appLinkingOnly: false })
+    await context.openLink(origin + '/api/auth/oidc/start?client=harmony&challenge=' + challenge)
   } catch {
     cancelLogin()
     throw new RequestError(0, '无法打开登录页，请检查浏览器后重试。')

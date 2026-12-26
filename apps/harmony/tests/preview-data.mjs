@@ -97,7 +97,7 @@ export async function loadPhoto(photoId: string, memberId: string = '', spaceId:
 export function restore(): User | null { return ${guest ? 'null' : literal(user) + ' as User'} }
 export function pendingLogin(): boolean { return false }
 export function cancelLogin(): void {}
-export async function login(context: common.UIAbilityContext, dedicated: boolean = false): Promise<void> { throw new Error() }
+export async function login(context: common.UIAbilityContext): Promise<void> { throw new Error() }
 export async function exchange(code: string): Promise<User> { throw new Error() }
 export function logout(expired: boolean): void {}
 `)
