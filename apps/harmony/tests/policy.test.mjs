@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Columns, Fold, audience, sameSpace, inviteCode, returnCode, canMove, eligible, synchronize, timeline } from '../entry/src/main/ets/core/Policy.ts'
+import { Columns, Fold, audience, sameSpace, inviteCode, returnCode, canMove, eligible, synchronize, holdPrivate, timeline } from '../entry/src/main/ets/core/Policy.ts'
 import { ReminderClock } from '../entry/src/main/ets/core/Reminder.ts'
 import { destinations, remaining, clock } from '../entry/src/main/ets/core/Model.ts'
 
@@ -199,4 +199,29 @@ test('a private first upload does not need a shared preflight', async () => {
   const port = server({ async complete() { return remote({ spaceId: null, status: 'done' }) } })
   await synchronize(item({ spaceId: null }), port, false)
   assert.deepEqual(port.events, [['create', null], 'issued', 'put', 'confirming'])
+})
+
+test('synchronize and holdPrivate await async persist before advancing network state', async () => {
+  const port = server({
+    async persist(row) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      this.events.push('persisted:' + row.phase)
+    }
+  })
+  await synchronize(item(), port, false)
+  assert.deepEqual(port.events, [
+    'read', 'persisted:creating', ['create', 'family'],
+    'persisted:issued', 'put', 'persisted:confirming', 'complete'
+  ])
+
+  const row = item({ phase: 'issued' })
+  const failPort = server({
+    async persist() {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      throw new Error('async disk full')
+    }
+  })
+  await assert.rejects(holdPrivate(row, failPort), /async disk full/)
+  assert.equal(row.phase, 'held')
+  assert.equal(row.spaceId, null)
 })

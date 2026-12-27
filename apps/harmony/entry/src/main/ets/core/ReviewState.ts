@@ -122,6 +122,85 @@ export class Transcript {
   }
 }
 
+// Overlap-safe active-sentence lookup equivalent to lines.find(l => l.startMs <= ms && l.endMs > ms).
+// Uses O(1) lastIdx / lastIdx+1 fast paths and O(log N) binary search over prefix maxEndMs.
+export class SentenceTracker {
+  private lines: Sentence[]
+  private maxEnd: number[]
+  private sorted: boolean
+  private lastIdx: number = -1
+
+  constructor(lines: Sentence[]) {
+    this.lines = lines
+    this.maxEnd = new Array<number>(lines.length)
+    let sorted = true
+    let running = -Infinity
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      if (!Number.isFinite(line.startMs) || !Number.isFinite(line.endMs)) {
+        sorted = false
+      } else {
+        if (i > 0 && line.startMs < lines[i - 1].startMs) sorted = false
+        if (line.endMs > running) running = line.endMs
+      }
+      this.maxEnd[i] = running
+    }
+    this.sorted = sorted
+  }
+
+  find(ms: number): string {
+    const n = this.lines.length
+    if (ms < 0 || !Number.isFinite(ms) || !n) {
+      this.lastIdx = -1
+      return ''
+    }
+    if (!this.sorted) {
+      const hit = this.lines.find((line: Sentence) => line.startMs <= ms && line.endMs > ms)
+      return hit?.id ?? ''
+    }
+    const last = this.lastIdx
+    if (last >= 0 && last < n) {
+      const cur = this.lines[last]
+      if (cur.startMs <= ms && cur.endMs > ms && (last === 0 || this.maxEnd[last - 1] <= ms)) {
+        return cur.id
+      }
+      const next = last + 1
+      if (next < n) {
+        const nxt = this.lines[next]
+        if (nxt.startMs <= ms && nxt.endMs > ms && this.maxEnd[last] <= ms) {
+          this.lastIdx = next
+          return nxt.id
+        }
+      }
+    }
+    let lo = 0
+    let hi = n - 1
+    let right = -1
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.lines[mid].startMs <= ms) {
+        right = mid
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    if (right < 0 || this.maxEnd[right] <= ms) {
+      this.lastIdx = -1
+      return ''
+    }
+    lo = 0
+    hi = right
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.maxEnd[mid] > ms) hi = mid
+      else lo = mid + 1
+    }
+    this.lastIdx = lo
+    return this.lines[lo].id
+  }
+}
+
 function suitable(line: Sentence): boolean {
   const duration = line.endMs - line.startMs
   return duration >= 1800 && duration <= 12000

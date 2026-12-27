@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   draftFrom, editField, evaluate, validSchema, savedDraft, legacySchema, labelOf,
-  optionPatch, providerInput, changed, visible
+  optionPatch, providerInput, changed, visible, schemaVersionOf, activeRouteOf,
+  hasLegacyCapabilities, protocolLabel, filterChoiceItems, filterRouteProviders
 } from '../entry/src/main/ets/core/SettingsModel.ts'
 import { pan, region, validSource } from '../entry/src/main/ets/core/Portrait.ts'
 import * as rn from '../../mobile/src/modelSchema.ts'
@@ -30,7 +31,8 @@ const provider = {
   id: 'custom', baseUrl: 'https://example.org/v1', label: '服务', apiKeySet: true,
   models: ['a', 'b', 'c'],
   modelParameters: { a: { temperature: 0 }, b: { temperature: 0.25 }, c: { temperature: 0.5 } },
-  modelCapabilities: { a: { temperature: true }, b: { temperature: true }, c: { temperature: false } },
+  modelCapabilities: { a: { protocol: 'openai-compatible/v1/chat', temperature: true },
+    b: { protocol: 'deepseek/chat', temperature: true }, c: { protocol: 'openai/chat', temperature: false } },
   modelOptions: { b: { protocol: 'example/chat', temperature: 0 } }
 }
 
@@ -84,6 +86,7 @@ test('v1 writes replace only the selected model and legacy writes preserve edita
   assert.equal(changed(savedDraft(provider, 'toString', false), draftFrom()), false)
   assert.deepEqual(savedDraft(provider, 'b', true).values, { temperature: '0.25' })
   assert.equal(legacySchema(provider, 'c').fields.length, 0)
+  assert.ok(legacySchema(provider, 'a').notes.some(n => n.includes('兼容接口')))
   assert.deepEqual(optionPatch(provider, 'b', {}), { modelParameters: { a: { temperature: 0 } } })
 })
 
@@ -109,11 +112,84 @@ test('the editor shows errors on every invalid field, independent clears remove 
   assert.deepEqual([...invalid.errors.keys()], [...rn.evaluateOptions(schema, draft).errors.keys()])
   assert.equal(invalid.options, undefined)
   assert.deepEqual([...invalid.errors.keys()], ['temperature', 'maxOutputTokens'])
+  assert.equal(invalid.errors.get('temperature'), '请输入有效的数字，或留空使用默认值。')
+  assert.equal(invalid.errors.get('maxOutputTokens'), '请输入有效的整数，或留空使用默认值。')
   draft = editField(schema, draft, 'temperature', '')
   assert.deepEqual([...evaluate(schema, draft).errors.keys()], ['maxOutputTokens'])
   draft = editField(schema, draft, 'maxOutputTokens', '8192')
   assert.deepEqual(evaluate(schema, draft).options, { mode: 'off', maxOutputTokens: 8192 })
   assert.equal(evaluate(schema, draftFrom({ level: 'high' })).errors.has('protocol'), true)
+})
+
+test('editField returns the same draft reference when the edit is a no-op', () => {
+  const empty = draftFrom()
+  assert.equal(editField(schema, empty, 'temperature', ''), empty)
+  assert.equal(editField(schema, empty, 'temperature', '   '), empty)
+  const set = editField(schema, empty, 'temperature', '0.7')
+  assert.notEqual(set, empty)
+  assert.equal(editField(schema, set, 'temperature', '0.7'), set)
+  assert.equal(editField(schema, set, 'missing', '1'), set)
+})
+
+test('choice and route filtering match label, value, detail and provider case-insensitively', () => {
+  const items = [
+    { value: '', label: '自动 · 关闭' },
+    { value: 'qwen-plus', label: 'qwen-plus', detail: '正在使用' },
+    { value: 'high', label: '高强度', detail: 'high' },
+    { value: 'deepseek-chat', label: 'DeepSeek Chat' }
+  ]
+  assert.equal(filterChoiceItems(items, '').length, 4)
+  assert.deepEqual(filterChoiceItems(items, 'DEEPSEEK').map(i => i.value), ['deepseek-chat'])
+  assert.deepEqual(filterChoiceItems(items, '正在使用').map(i => i.value), ['qwen-plus'])
+  assert.deepEqual(filterChoiceItems(items, 'HIGH').map(i => i.value), ['high'])
+  assert.equal(filterChoiceItems(items, 'nonexistent').length, 0)
+
+  const providers = [
+    { ...provider, id: 'p1', label: '阿里云百炼', models: ['qwen-plus', 'qwen-max'] },
+    { ...provider, id: 'p2', label: '中转站', models: ['qwen-plus', 'deepseek-chat'] },
+    { ...provider, id: 'p3', label: '空供应商', models: [] }
+  ]
+  assert.equal(filterRouteProviders(providers, '', '').length, 2)
+  const byModel = filterRouteProviders(providers, '', 'QWEN-PLUS')
+  assert.deepEqual(byModel.map(p => [p.id, p.models]), [['p1', ['qwen-plus']], ['p2', ['qwen-plus']]])
+  const byProvider = filterRouteProviders(providers, 'p2', 'qwen')
+  assert.deepEqual(byProvider.map(p => [p.id, p.models]), [['p2', ['qwen-plus']]])
+  const byProviderName = filterRouteProviders(providers, '', '百炼')
+  assert.deepEqual(byProviderName.map(p => p.id), ['p1'])
+})
+
+test('protocolLabel resolves from full modelProtocols first and falls back to Chinese labels', () => {
+  const full = [
+    { id: 'auto', label: '自动识别' },
+    { id: 'openai-compatible/v1/chat', label: 'OpenAI 兼容（服务端）' }
+  ]
+  assert.equal(protocolLabel('openai-compatible/v1/chat', full), 'OpenAI 兼容（服务端）')
+  assert.equal(protocolLabel('openai-compatible/v1/chat', [{ id: 'auto', label: '自动识别' }]), 'OpenAI 兼容')
+  assert.equal(protocolLabel('openai-compatible/v1/chat'), 'OpenAI 兼容')
+  assert.equal(protocolLabel('deepseek/chat'), 'DeepSeek Chat')
+  assert.equal(protocolLabel('openai/chat'), 'OpenAI Chat')
+  assert.equal(protocolLabel('kimi/chat'), 'Kimi Chat')
+  assert.equal(protocolLabel('auto'), '自动识别')
+  assert.equal(protocolLabel(undefined), '')
+})
+
+test('schemaVersionOf, activeRouteOf and hasLegacyCapabilities guard stale or incomplete configs', () => {
+  assert.equal(schemaVersionOf({ version: 'v1', speechConfigured: false, route: null, providers: [],
+    modelSchemaVersion: 1, modelProtocols: [] }), undefined)
+  assert.equal(schemaVersionOf({ version: 'v1', speechConfigured: false, route: null, providers: [],
+    modelSchemaVersion: 1, modelProtocols: [{ id: 'auto', label: '自动识别' }] }), 'v1')
+
+  const validCfg = {
+    version: 'v1', speechConfigured: false,
+    route: { providerId: 'custom', model: 'b' },
+    providers: [provider]
+  }
+  assert.deepEqual(activeRouteOf(validCfg), { providerId: 'custom', model: 'b' })
+  assert.equal(activeRouteOf({ ...validCfg, route: { providerId: 'custom', model: 'removed' } }), undefined)
+  assert.equal(activeRouteOf({ ...validCfg, route: { providerId: 'missing', model: 'b' } }), undefined)
+  assert.equal(hasLegacyCapabilities(provider), true)
+  assert.equal(hasLegacyCapabilities({ ...provider, modelCapabilities: undefined }), false)
+  assert.equal(hasLegacyCapabilities({ ...provider, models: ['unknown'] }), false)
 })
 
 test('avatar picker rejects oversized sources before decoding and accepts both limits inclusively', () => {

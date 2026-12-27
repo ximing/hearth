@@ -42,7 +42,14 @@ test('do not retain expired, replaced, revoked, or accepted invite codes', () =>
   assert.equal(activeInvitation(waiting, now + 1), '')
   assert.equal(activeInvitation(null, now), '')
   for (const changes of [{owner: false}, {partnerName: '家人'}, {inviteExpiresAt: null},
-    {inviteExpiresAt: '2026-12-23T12:00:00Z'}, {inviteExpiresAt: 'invalid'}]) {
+    {inviteExpiresAt: ''}, {inviteExpiresAt: '2026-12-23T12:00:00Z'}, {inviteExpiresAt: 'invalid'}]) {
     assert.notEqual(activeInvitation({...waiting, ...changes}, now), inviteExpiresAt)
   }
+})
+
+test('removing a shared space invalidates it as a destination while personal space remains valid', () => {
+  assert.equal(validDestination(home, null, []), true)
+  assert.equal(validDestination(home, trip, []), false)
+  assert.equal(validDestination(null, home, [trip]), false)
+  assert.deepEqual(moveChoices(records.filter(canMove), trip, 'out').map(r => r.id), ['other'])
 })

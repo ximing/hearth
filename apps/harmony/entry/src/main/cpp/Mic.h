@@ -29,7 +29,7 @@ public:
     bool wasInterrupted() const { return interrupted; }
 
 private:
-    static constexpr size_t CAPACITY = RATE * 6;
+    static constexpr size_t CAPACITY = RATE * 16;
     Journal journal;
     bool gap = false;
     OH_AudioCapturer *audio = nullptr;

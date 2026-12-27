@@ -18,3 +18,4 @@ export interface RecordingResult {
 
 export function run(operation: string, directory: string, argument: number): Promise<RecordingResult>
 export function status(directory: string): RecordingStatus
+export function cancelExport(directory?: string): void

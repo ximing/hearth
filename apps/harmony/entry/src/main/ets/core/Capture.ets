@@ -63,21 +63,37 @@ export class Capture {
     return result.path
   }
 
-  static async prepare(dir: string, expectedMs: number, report: (label: string) => void): Promise<string> {
+  static async prepare(dir: string, expectedMs: number, report: (label: string, percent?: number) => void): Promise<string> {
     let previous = 0
     const timer = setInterval(() => {
       const percent = recorder.status(dir).percent
       if (percent > previous) {
         previous = percent
-        report('正在导出原声 · ' + percent + '%')
+        report('正在导出原声 · ' + percent + '%', percent)
       }
     }, 300)
     try {
       const result = await recorder.run('prepare', dir, expectedMs)
-      report('正在核对文件')
+      report('正在核对文件', 100)
       return result.path
     } finally {
       clearInterval(timer)
     }
+  }
+
+  static cancelExport(dir: string = ''): void {
+    recorder.cancelExport(dir)
+  }
+
+  static async syncDir(path: string): Promise<void> {
+    await recorder.run('syncDir', path, 0)
+  }
+
+  static async discard(dir: string): Promise<void> {
+    await recorder.run('discard', dir, 0)
+  }
+
+  static async cleanupPreview(dir: string): Promise<void> {
+    await recorder.run('cleanupPreview', dir, 0)
   }
 }
