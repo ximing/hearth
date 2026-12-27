@@ -73,12 +73,27 @@ std::vector<Entry> loadIndex(const std::string &path, bool &damaged) {
 // If no index survives, a canonical WAV may still be listened to, but we
 // cannot authenticate its blocks or prove continuity. Never allow export.
 void salvageWav(const File &wav, Scan &s, std::vector<int16_t> &buf) {
-    Wave actual(0);
-    if (!wav.readAt(&actual, HEADER, 0)) return;
     const auto size = wav.size();
-    if (size < HEADER + 2 || size > HEADER + LIMIT * 2 || actual.bytes > LIMIT * 2) return;
+    auto markDamaged = [&] {
+        if (size > 0 && size != HEADER) {
+            s.gap = true;
+            s.damagedTail = true;
+        }
+    };
+    Wave actual(0);
+    if (!wav.readAt(&actual, HEADER, 0)) {
+        markDamaged();
+        return;
+    }
+    if (size < HEADER + 2 || size > HEADER + LIMIT * 2 || actual.bytes > LIMIT * 2) {
+        markDamaged();
+        return;
+    }
     Wave expected(actual.bytes / 2);
-    if (std::memcmp(&actual, &expected, HEADER) != 0) return;
+    if (std::memcmp(&actual, &expected, HEADER) != 0) {
+        markDamaged();
+        return;
+    }
     s.gap = true;
     s.damagedTail = true;
     s.parts.emplace_back();
@@ -229,6 +244,46 @@ Scan scan(const std::string &dir) {
     return s;
 }
 
+bool tryFastScan(const std::string &dir, Scan &out) {
+    if (exists(dir + "/overflow")) return false;
+    if (!exists(dir + WAV) || !exists(dir + INDEX) || !exists(dir + MIRROR)) return false;
+    const File wav(dir + WAV, O_RDONLY);
+    const File idx(dir + INDEX, O_RDONLY);
+    const File mir(dir + MIRROR, O_RDONLY);
+    const auto idxSize = idx.size();
+    if (idxSize <= 0 || idxSize != mir.size() || idxSize > 4 * 1024 * 1024 ||
+        idxSize % static_cast<int64_t>(sizeof(Entry)) != 0) {
+        return false;
+    }
+    const size_t count = static_cast<size_t>(idxSize) / sizeof(Entry);
+    std::vector<Entry> entries(count);
+    std::vector<Entry> mirror(count);
+    if (!idx.readAt(entries.data(), static_cast<size_t>(idxSize), 0) ||
+        !mir.readAt(mirror.data(), static_cast<size_t>(idxSize), 0)) {
+        return false;
+    }
+    if (std::memcmp(entries.data(), mirror.data(), static_cast<size_t>(idxSize)) != 0) {
+        return false;
+    }
+    uint32_t end = 0;
+    for (const auto &e : entries) {
+        if (e.frames == 0 || e.frames > BLOCK || e.start != end || e.start > LIMIT - e.frames) {
+            return false;
+        }
+        end += e.frames;
+    }
+    if (end == 0 || wav.size() != static_cast<int64_t>(HEADER) + static_cast<int64_t>(end) * 2) {
+        return false;
+    }
+    out = Scan{};
+    out.session = identity(dir);
+    out.samples = end;
+    out.gap = false;
+    out.damagedTail = false;
+    out.parts.push_back(std::move(entries));
+    return true;
+}
+
 Reader::Reader(const std::string &dir, const Scan &s, uint32_t part)
     : wav(dir + WAV, O_RDONLY), source(s), entries(s.parts.at(part)) {}
 
@@ -255,22 +310,42 @@ std::string preview(const std::string &dir, uint32_t part) {
     auto s = scan(dir);
     require(part < s.parts.size(), "未找到可回听的完整录音片段。");
     if (!s.gap) {
-        // A force quit can leave an old RIFF length. Keep any torn tail intact.
-        header(File(dir + WAV, O_RDWR), s.samples);
-        return dir + WAV;
+        const auto wavPath = dir + WAV;
+        Wave expected(s.samples);
+        Wave actual(0);
+        bool needHeader = true;
+        {
+            File ro(wavPath, O_RDONLY);
+            if (ro.readAt(&actual, HEADER, 0) && std::memcmp(&actual, &expected, HEADER) == 0) {
+                needHeader = false;
+            }
+        }
+        if (needHeader) {
+            // A force quit can leave an old RIFF length. Keep any torn tail intact.
+            header(File(wavPath, O_RDWR), s.samples);
+        }
+        return wavPath;
     }
+    uint64_t partSamples = 0;
+    for (const auto &e : s.parts[part]) partSamples += e.frames;
+    const uint64_t partBytes = HEADER + partSamples * 2;
+    require(available(dir) > static_cast<int64_t>(partBytes) + 20 * 1024 * 1024,
+            "本机可用空间不足，无法生成回听片段，原声仍保留。");
     Reader reader(dir, s, part);
     const auto tmp = dir + "/listen.tmp";
     const auto path = dir + "/listen.wav";
     try {
-        File file(tmp, O_RDWR | O_CREAT | O_TRUNC);
-        std::vector<int16_t> buf(BLOCK);
-        uint32_t total = 0;
-        while (size_t n = reader.read(buf.data(), buf.size())) {
-            file.writeAt(buf.data(), n * 2, HEADER + total * 2);
-            total += n;
+        {
+            File file(tmp, O_RDWR | O_CREAT | O_TRUNC);
+            std::vector<int16_t> buf(BLOCK);
+            uint32_t total = 0;
+            while (size_t n = reader.read(buf.data(), buf.size())) {
+                file.writeAt(buf.data(), n * 2, HEADER + static_cast<int64_t>(total) * 2);
+                total += static_cast<uint32_t>(n);
+            }
+            Wave h(total);
+            file.writeAt(&h, sizeof(h), 0);
         }
-        header(file, total);
         require(rename(tmp.c_str(), path.c_str()) == 0, DISK_ERROR);
         return path;
     } catch (...) {

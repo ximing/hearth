@@ -102,6 +102,24 @@ void capture(const std::string &base) {
     assert(stopped.wasInterrupted());
     mock::stopOnStart = false;
 
+    // Interruption during 16 kHz start failure must not fall back to 48 kHz.
+    Mic stopped48(dir("stopped48"));
+    mock::only48 = true;
+    mock::stopOnStart = true;
+    rejected([&] { stopped48.start(); });
+    assert(stopped48.wasInterrupted());
+    mock::only48 = false;
+    mock::stopOnStart = false;
+
+    // Expanded ring buffer (CAPACITY = RATE * 16) absorbs a 10-second burst
+    // without overflowing even before the writer thread drains it.
+    Mic burst(dir("burst"));
+    burst.start();
+    std::vector<int16_t> bigBurst(RATE * 10, 1234);
+    burst.read(bigBurst.data(), static_cast<int32_t>(bigBurst.size() * 2));
+    burst.pause();
+    assert(!burst.wasInterrupted() && burst.status().saved == RATE * 10);
+
     Mic overflow(dir("overflow"));
     mock::overflow = true;
     overflow.start();
@@ -162,6 +180,27 @@ int main(int argc, char **argv) {
     checkPreview(clean, 0, s.samples, 1);
     rejected([&] { Journal duplicate(clean); });
 
+    // Clean finalized WAV preview must be read-only (no write / mtime bump).
+    {
+        const auto wavPath = clean + "/voice.wav";
+        const auto oldTime = fs::last_write_time(wavPath) - std::chrono::seconds(60);
+        fs::last_write_time(wavPath, oldTime);
+        checkPreview(clean, 0, s.samples, 1);
+        assert(fs::last_write_time(wavPath) == oldTime);
+    }
+
+    // Fast-path scan accepts clean identical double indexes without scanning PCM,
+    // while Reader still validates every block's CRC32 on read.
+    {
+        Scan fast;
+        assert(tryFastScan(clean, fast));
+        assert(fast.samples == s.samples && fast.parts.size() == 1 && !fast.gap && !fast.damagedTail);
+        Reader fastReader(clean, fast, 0);
+        size_t total = 0;
+        while (size_t n = fastReader.read(pcm, AAC_FRAME)) total += n;
+        assert(total == s.samples);
+    }
+
     // Process death before writing a RIFF length or finalizing the next block.
     auto killed = base + "/killed";
     record(killed, {BLOCK, BLOCK}, false);
@@ -196,7 +235,30 @@ int main(int argc, char **argv) {
     checkPreview(repair, 0, s.samples, 1);
     rejected([&] { checkDuration(s, 0); });
     File(repair + "/voice.wav", O_RDWR).writeAt("INVALID", 7, 0);
-    assert(scan(repair).parts.empty());
+    auto invalidWav = scan(repair);
+    assert(invalidWav.parts.empty() && invalidWav.samples == 0 && invalidWav.damagedTail && invalidWav.gap);
+
+    // Non-empty truncated WAV with no index is flagged damaged; a fresh 44-byte
+    // empty WAV is clean (0 samples, not damaged) so empty dirs can be cleaned.
+    auto truncWav = base + "/trunc-wav";
+    assert(fs::create_directory(truncWav));
+    {
+        File f(truncWav + "/voice.wav", O_RDWR | O_CREAT | O_TRUNC);
+        f.writeAt("RIFF1234", 8, 0);
+    }
+    auto truncScan = scan(truncWav);
+    assert(truncScan.parts.empty() && truncScan.samples == 0 && truncScan.damagedTail && truncScan.gap);
+
+    auto emptyWav = base + "/empty-wav";
+    record(emptyWav, {});
+    auto emptyScan = scan(emptyWav);
+    assert(emptyScan.parts.empty() && emptyScan.samples == 0 && !emptyScan.damagedTail && !emptyScan.gap);
+
+    // Fast-path scan rejects torn tails, overflow markers, and mismatched indexes.
+    {
+        Scan fast;
+        assert(!tryFastScan(killed, fast));
+    }
 
     auto tail = base + "/tail";
     record(tail, {BLOCK, 3200});
@@ -227,10 +289,22 @@ int main(int argc, char **argv) {
     // A stale index after validation or a copied journal must not be trusted.
     s = scan(clean);
     damaged(clean, 120);
+    {
+        // Fast-path accepts matching indexes, then Reader catches the PCM CRC error.
+        Scan fast;
+        assert(tryFastScan(clean, fast));
+        Reader fastBad(clean, fast, 0);
+        rejected([&] { fastBad.read(pcm, AAC_FRAME); });
+    }
     Reader stale(clean, s, 0);
     rejected([&] { stale.read(pcm, AAC_FRAME); });
     fs::rename(clean, base + "/other");
     assert(scan(base + "/other").samples == 0);
+    // Overflow marker disables fast-path scan.
+    {
+        Scan fast;
+        assert(!tryFastScan(tail, fast));
+    }
 
     // Capacity includes a reserve for the final encoded copy.
     assert(secondsLeft(100000000, 0) == 0);

@@ -2,7 +2,7 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { image } from '@kit.ImageKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
-import { loadPhoto, RequestError } from '../core/Api'
+import { loadPhoto, peekPhoto, RequestError } from '../core/Api'
 import { Crop, Size, pan, frame, region, validSource } from '../core/Portrait'
 
 const green = '#277059'
@@ -56,9 +56,26 @@ async function avatarBytes(source: image.PixelMap, size: Size, crop: Crop): Prom
     const box = region(size, crop)
     const area: image.Region = { x: box.x, y: box.y, size: { width: box.size.width, height: box.size.height } }
     await pixels.crop(area)
-    const factor = 256 / box.size.width
+    const cropped = (await pixels.getImageInfo()).size
+    if (cropped.width <= 0 || cropped.height <= 0) throw new Error('size')
+    const factor = 256 / cropped.width
     await pixels.scale(factor, factor, image.AntiAliasingLevel.HIGH)
-    const output = (await pixels.getImageInfo()).size
+    let output = (await pixels.getImageInfo()).size
+    if (output.width < 256 || output.height < 256) {
+      const minEdge = Math.min(output.width, output.height)
+      if (minEdge <= 0) throw new Error('size')
+      const boost = (256 + 1) / minEdge
+      await pixels.scale(boost, boost, image.AntiAliasingLevel.HIGH)
+      output = (await pixels.getImageInfo()).size
+    }
+    if (output.width > 256 || output.height > 256) {
+      await pixels.crop({
+        x: Math.floor((output.width - 256) / 2),
+        y: Math.floor((output.height - 256) / 2),
+        size: { width: 256, height: 256 }
+      })
+      output = (await pixels.getImageInfo()).size
+    }
     if (output.width !== 256 || output.height !== 256) throw new Error('size')
     const packer = image.createImagePacker()
     try {
@@ -89,6 +106,7 @@ export struct Avatar {
   @Prop @Watch('reload') photo: string | null | undefined = undefined
   @State private remote: string = ''
   private revision: number = 0
+  private loadedKey: string = ''
 
   aboutToAppear(): void {
     this.reload()
@@ -98,13 +116,34 @@ export struct Avatar {
     this.revision++
   }
 
-  private async reload(): Promise<void> {
+  private reload(): void {
     const key = ++this.revision
-    this.remote = ''
-    if (this.photo !== undefined || !this.photoId) return
+    if (this.photo !== undefined || !this.photoId) {
+      this.loadedKey = ''
+      this.remote = ''
+      return
+    }
+    const targetKey = this.spaceId + ':' + this.memberId + ':' + this.photoId
+    const cached = peekPhoto(this.photoId, this.memberId, this.spaceId)
+    if (cached) {
+      this.loadedKey = targetKey
+      this.remote = cached
+      return
+    }
+    if (this.loadedKey !== targetKey) {
+      this.loadedKey = ''
+      this.remote = ''
+    }
+    this.fetchPhoto(key, targetKey, this.photoId, this.memberId, this.spaceId)
+  }
+
+  private async fetchPhoto(key: number, targetKey: string, photoId: string, memberId: string, spaceId: string): Promise<void> {
     try {
-      const next = await loadPhoto(this.photoId, this.memberId, this.spaceId)
-      if (key === this.revision) this.remote = next
+      const next = await loadPhoto(photoId, memberId, spaceId)
+      if (key === this.revision) {
+        this.loadedKey = targetKey
+        this.remote = next
+      }
     } catch {
       // Remain on the initial or emoji when offline or when a shared space disappears.
     }
@@ -116,7 +155,7 @@ export struct Avatar {
 
   build() {
     Stack() {
-      Text(this.avatar || Array.from(this.name.trim())[0] || '我').fontSize(this.diameter * 0.4)
+      Text(this.avatar || Array.from(this.name.trim())[0] || '?').fontSize(this.diameter * 0.4)
         .fontWeight(FontWeight.Medium)
         .fontColor([mint, '#E2F1F6', '#FAEED7'].includes(this.color) ? ink : '#FFFFFF')
       if (this.picture()) {
@@ -147,7 +186,9 @@ struct PortraitDialog {
   @State private diameter: number = 196
   @State private busy: boolean = false
   @State private error: string = ''
-  private start: Crop = { x: 0, y: 0, zoom: 1 }
+  private lastScale: number = 1
+  private lastOffsetX: number = 0
+  private lastOffsetY: number = 0
   private closed: boolean = false
 
   aboutToDisappear(): void {
@@ -221,15 +262,29 @@ struct PortraitDialog {
               .height(frame(this.sourceSize, this.crop, this.diameter).height)
               .translate({ x: this.crop.x * this.diameter, y: this.crop.y * this.diameter })
           }.width(this.diameter).height(this.diameter).borderRadius(this.diameter / 2).clip(true)
-          .gesture(GestureGroup(GestureMode.Exclusive,
-            PinchGesture().onActionStart(() => { this.start = this.crop })
+          .priorityGesture(GestureGroup(GestureMode.Parallel,
+            PinchGesture().onActionStart(() => { this.lastScale = 1 })
               .onActionUpdate((event: GestureEvent) => {
-                this.crop = pan(this.sourceSize, this.start, this.start.zoom * event.scale)
-              }),
-            PanGesture().onActionStart(() => { this.start = this.crop })
+                if (event.scale <= 0 || this.lastScale <= 0) return
+                const ratio = event.scale / this.lastScale
+                this.lastScale = event.scale
+                this.crop = pan(this.sourceSize, this.crop, this.crop.zoom * ratio)
+              })
+              .onActionEnd(() => { this.lastScale = 1 }),
+            PanGesture().onActionStart(() => {
+              this.lastOffsetX = 0
+              this.lastOffsetY = 0
+            })
               .onActionUpdate((event: GestureEvent) => {
-                this.crop = pan(this.sourceSize, this.start, this.start.zoom, event.offsetX / this.diameter,
-                  event.offsetY / this.diameter)
+                const dx = (event.offsetX - this.lastOffsetX) / this.diameter
+                const dy = (event.offsetY - this.lastOffsetY) / this.diameter
+                this.lastOffsetX = event.offsetX
+                this.lastOffsetY = event.offsetY
+                this.crop = pan(this.sourceSize, this.crop, this.crop.zoom, dx, dy)
+              })
+              .onActionEnd(() => {
+                this.lastOffsetX = 0
+                this.lastOffsetY = 0
               })))
           Text('拖动照片，捏合或滑动调整大小').fontSize(13).fontColor('#5D736A')
           Slider({ min: 1, max: 4, step: 0.01, value: this.crop.zoom }).selectedColor(green).blockColor(green)
@@ -270,10 +325,16 @@ struct PortraitDialog {
         Button('取消').fontColor(green).backgroundColor(Color.Transparent)
           .onClick(() => this.controller?.close())
       }.width('100%').padding(20).enabled(!this.busy)
-        .onAreaChange((_old: Area, area: Area) => {
-          this.diameter = Math.min(224, Math.max(90, Number(area.width) - 48))
-        })
     }.constraintSize({ maxHeight: '85%' }).width('100%')
+      .onAreaChange((_old: Area, area: Area) => {
+        const width = Number(area.width)
+        const height = Number(area.height)
+        if (width <= 0) return
+        const byWidth = Math.max(90, width - 48)
+        const limited = height > 0 ? Math.min(byWidth, height * 0.42) : byWidth
+        const next = Math.round(Math.min(224, Math.max(Math.min(140, byWidth), limited)))
+        if (Math.abs(next - this.diameter) >= 2) this.diameter = next
+      })
   }
 }
 

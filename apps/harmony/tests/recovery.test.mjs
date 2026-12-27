@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { encodeManifest, decodeManifest, finalize, needsReview } from '../entry/src/main/ets/core/Manifest.ts'
 import { recordingAction, RECORDING_LIMIT_MS } from '../entry/src/main/ets/core/Reminder.ts'
-import { eligible } from '../entry/src/main/ets/core/Policy.ts'
+import { eligible, holdPrivate } from '../entry/src/main/ets/core/Policy.ts'
 
 const scan = { durationMs: 4400, parts: 1, damagedTail: false, gap: false }
 const item = (overrides = {}) => ({
@@ -64,4 +64,24 @@ test('a verified gap is sticky, and completed receipts never reenter sync', () =
   assert.ok(row.gap)
   assert.ok(!eligible(row, true))
   assert.ok(!eligible(item({ state: 'done' }), true))
+})
+
+test('async holdPrivate strips shared audience and waits for persistence before confirmation', async () => {
+  const row = item({ spaceId: 'family', spaceName: '周末', partnerName: '小林', phase: 'issued' })
+  const saved = []
+  await holdPrivate(row, {
+    async persist(target) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      saved.push({ phase: target.phase, state: target.state, spaceId: target.spaceId })
+    },
+    async read() { return null },
+    async create() { throw new Error('unused') },
+    async put() {},
+    async complete() { throw new Error('unused') },
+    hold(reason) { return new Error(reason) }
+  })
+  assert.deepEqual(saved, [{ phase: 'held', state: 'recovered', spaceId: null }])
+  assert.equal(row.spaceName, null)
+  assert.equal(row.partnerName, null)
+  assert.ok(!eligible(row, false) && eligible(row, true))
 })

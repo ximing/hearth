@@ -122,7 +122,7 @@ export function eligible(item: RecordItem, confirmed: boolean): boolean {
 
 export interface UploadResult { conversation: Detail; uploadUrl: string | null }
 export interface SyncPort {
-  persist(item: RecordItem): void
+  persist(item: RecordItem): void | Promise<void>
   read(): Promise<Detail | null>
   create(spaceId: string | null): Promise<UploadResult>
   put(url: string): Promise<void>
@@ -147,7 +147,7 @@ export async function synchronize(item: RecordItem, port: SyncPort, confirmed: b
   if (!fresh) {
     const previous = await port.read()
     if (!previous && !restoring) {
-      holdPrivate(item, port)
+      await holdPrivate(item, port)
       throw port.hold('云端会话已不存在。已停止自动上传。')
     }
     if (previous) {
@@ -169,20 +169,20 @@ export async function synchronize(item: RecordItem, port: SyncPort, confirmed: b
         destination = null
       }
       item.phase = 'creating'
-      port.persist(item)
+      await port.persist(item)
     }
     const result = await port.create(destination)
     verify(port, item, result.conversation)
     item.phase = 'issued'
     item.state = 'pending'
-    port.persist(item)
+    await port.persist(item)
     if (!result.uploadUrl) {
       if (result.conversation.status === 'uploading') throw port.hold('暂时未取得上传地址。')
       return result.conversation
     }
     await port.put(result.uploadUrl)
     item.phase = 'confirming'
-    port.persist(item)
+    await port.persist(item)
   }
   const result = await port.complete()
   verify(port, item, result)
@@ -190,11 +190,11 @@ export async function synchronize(item: RecordItem, port: SyncPort, confirmed: b
   return result
 }
 
-export function holdPrivate(item: RecordItem, port: SyncPort): void {
+export async function holdPrivate(item: RecordItem, port: SyncPort): Promise<void> {
   item.phase = 'held'
   item.state = 'recovered'
   item.spaceId = null
   item.spaceName = null
   item.partnerName = null
-  port.persist(item)
+  await port.persist(item)
 }

@@ -1,4 +1,5 @@
 #include "Aac.h"
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
@@ -19,6 +20,7 @@ namespace {
 constexpr int64_t INPUT_WAIT_US = 5000;
 constexpr int64_t OUTPUT_WAIT_US = 500;
 constexpr int64_t DRAIN_WAIT_US = 3000;
+constexpr char CANCELLED_ERROR[] = "导出已取消，本机原声已保留。";
 
 using Codec = std::unique_ptr<OH_AVCodec, decltype(&OH_AudioCodec_Destroy)>;
 using Format = std::unique_ptr<OH_AVFormat, decltype(&OH_AVFormat_Destroy)>;
@@ -41,8 +43,10 @@ Format format() {
 
 // Decode bounded windows, including EOS. Metadata alone can look valid after
 // the final media samples have been truncated. Times from the codec are in us.
-void decodeWindow(OH_AVDemuxer *demux, OH_AVFormat *audio, int64_t start, int64_t end) {
+void decodeWindow(OH_AVDemuxer *demux, OH_AVFormat *audio, int64_t start, int64_t end,
+                  const std::atomic<bool> &cancelled) {
     using namespace std::chrono;
+    require(!cancelled.load(std::memory_order_relaxed), CANCELLED_ERROR);
     Codec decoder(OH_AudioCodec_CreateByMime(OH_AVCODEC_MIMETYPE_AUDIO_AAC, false), OH_AudioCodec_Destroy);
     require(decoder != nullptr, CODEC_ERROR);
     auto codec = decoder.get();
@@ -56,6 +60,10 @@ void decodeWindow(OH_AVDemuxer *demux, OH_AVFormat *audio, int64_t start, int64_
     int64_t lastInput = -1, lastDecoded = -1;
     bool inputEnded = false;
     for (;;) {
+        if (cancelled.load(std::memory_order_relaxed)) {
+            OH_AudioCodec_Stop(codec);
+            throw std::runtime_error(CANCELLED_ERROR);
+        }
         require(steady_clock::now() < deadline, CODEC_ERROR);
         uint32_t index = 0;
         bool pushed = false;
@@ -106,7 +114,8 @@ void decodeWindow(OH_AVDemuxer *demux, OH_AVFormat *audio, int64_t start, int64_
     if (end) require(lastInput + frame >= end - 2000 && lastDecoded + 2 * frame >= end - 2000, CODEC_ERROR);
 }
 
-void verify(const File &m4a, uint32_t samples) {
+void verify(const File &m4a, uint32_t samples, const std::atomic<bool> &cancelled) {
+    require(!cancelled.load(std::memory_order_relaxed), CANCELLED_ERROR);
     Source source(OH_AVSource_CreateWithFD(m4a.fd, 0, m4a.size()), OH_AVSource_Destroy);
     require(source != nullptr, CODEC_ERROR);
     Format info(OH_AVSource_GetSourceFormat(source.get()), OH_AVFormat_Destroy);
@@ -127,10 +136,10 @@ void verify(const File &m4a, uint32_t samples) {
             OH_AVFormat_SetIntValue(audio.get(), OH_MD_KEY_AUDIO_SAMPLE_FORMAT, SAMPLE_S16LE), CODEC_ERROR);
     check(OH_AVDemuxer_SelectTrackByID(demux.get(), 0));
     const int64_t tail = duration - timestamp(10 * AAC_FRAME);
-    decodeWindow(demux.get(), audio.get(), 0, tail > 0 ? 0 : duration);
+    decodeWindow(demux.get(), audio.get(), 0, tail > 0 ? 0 : duration, cancelled);
     if (tail > 0) {
         check(OH_AVDemuxer_SeekToTime(demux.get(), tail / 1000, SEEK_MODE_PREVIOUS_SYNC));
-        decodeWindow(demux.get(), audio.get(), tail, duration);
+        decodeWindow(demux.get(), audio.get(), tail, duration, cancelled);
     }
 }
 
@@ -217,15 +226,24 @@ public:
         check(OH_AudioCodec_Start(codec.get()));
     }
 
-    void run(Reader &reader, uint32_t expected, std::atomic<uint32_t> &percent) {
+    void run(Reader &reader, uint32_t expected, std::atomic<uint32_t> &percent,
+             const std::atomic<bool> &cancelled) {
         using namespace std::chrono;
         auto last = steady_clock::now();
         while (!outputEnded) {
+            if (cancelled.load(std::memory_order_relaxed)) {
+                OH_AudioCodec_Stop(codec.get());
+                throw std::runtime_error(CANCELLED_ERROR);
+            }
             bool pushed = feed(reader);
             if (drain(pushed ? OUTPUT_WAIT_US : DRAIN_WAIT_US) || pushed) last = steady_clock::now();
             // Keep the last percent for closing and validating the finished file.
             percent.store(std::min<uint32_t>(99, uint64_t(produced) * 100 / expected), std::memory_order_relaxed);
             require(steady_clock::now() - last < seconds(15), CODEC_ERROR);
+        }
+        if (cancelled.load(std::memory_order_relaxed)) {
+            OH_AudioCodec_Stop(codec.get());
+            throw std::runtime_error(CANCELLED_ERROR);
         }
         require(consumed == expected && produced >= expected && produced <= expected + 4 * AAC_FRAME, CODEC_ERROR);
         check(OH_AudioCodec_Stop(codec.get()));
@@ -234,23 +252,46 @@ public:
 };
 } // namespace
 
-std::string encode(const std::string &dir, uint32_t expectedMs, std::atomic<uint32_t> &percent) {
+std::string encode(const std::string &dir, uint32_t expectedMs, std::atomic<uint32_t> &percent,
+                   const std::atomic<bool> &cancelled) {
+    require(!cancelled.load(std::memory_order_relaxed), CANCELLED_ERROR);
     const auto path = dir + "/audio.m4a";
     const auto tmp = dir + "/audio.tmp";
-    auto s = scan(dir);
-    checkDuration(s, expectedMs);
+    bool hasM4a = false;
     if (access(path.c_str(), F_OK) == 0) {
-        verify(File(path, O_RDONLY), s.samples);
-        return path;
+        hasM4a = true;
+    } else {
+        require(errno == ENOENT, READ_ERROR);
+    }
+    Scan s;
+    if (!hasM4a && tryFastScan(dir, s)) {
+        checkDuration(s, expectedMs);
+    } else {
+        s = scan(dir);
+        checkDuration(s, expectedMs);
+    }
+    if (hasM4a) {
+        std::unique_ptr<File> existing(new File(path, O_RDONLY));
+        try {
+            verify(*existing, s.samples, cancelled);
+            return path;
+        } catch (...) {
+            if (cancelled.load(std::memory_order_relaxed)) throw;
+            existing.reset();
+            unlink(path.c_str());
+            syncDirectory(dir);
+        }
     }
     try {
+        require(!cancelled.load(std::memory_order_relaxed), CANCELLED_ERROR);
         File file(tmp, O_RDWR | O_CREAT | O_TRUNC);
         require(available(dir) > static_cast<int64_t>(s.samples) * 9600 / RATE + 4000000,
                 "本机空间不足，原声仍保留，请腾出空间后重试导出。");
         Reader reader(dir, s, 0);
-        Encoder(file).run(reader, s.samples, percent);
+        Encoder(file).run(reader, s.samples, percent, cancelled);
+        require(!cancelled.load(std::memory_order_relaxed), CANCELLED_ERROR);
         file.sync();
-        verify(file, s.samples);
+        verify(file, s.samples, cancelled);
         require(rename(tmp.c_str(), path.c_str()) == 0, DISK_ERROR);
         syncDirectory(dir);
         return path;

@@ -106,10 +106,75 @@ export interface Schema {
 }
 export interface Draft { protocol: string; values: Record<string, string> }
 export interface Evaluation { errors: Map<string, string>; options?: Options }
+export interface ChoiceItem { value: string; label: string; detail?: string }
+
+export const PROTOCOL_LABELS: Record<string, string> = {
+  'auto': '自动识别',
+  'deepseek/chat': 'DeepSeek Chat',
+  'openai/chat': 'OpenAI Chat',
+  'kimi/chat': 'Kimi Chat',
+  'openai-compatible/v1/chat': 'OpenAI 兼容'
+}
 
 function own<T>(record: Record<string, T> | undefined, key: string): T | undefined {
   if (record && Object.prototype.hasOwnProperty.call(record, key)) return record[key]
   return undefined
+}
+
+export function schemaVersionOf(config?: SettingsData): string | undefined {
+  return config?.modelSchemaVersion === 1 && !!config.modelProtocols?.length ? config.version : undefined
+}
+
+export function activeRouteOf(config?: SettingsData): Route | undefined {
+  const route = config?.route
+  if (!route) return undefined
+  const provider = config?.providers.find((item: Provider) => item.id === route.providerId)
+  if (!provider || !provider.models.includes(route.model)) return undefined
+  return route
+}
+
+export function hasLegacyCapabilities(provider: Provider): boolean {
+  return provider.models.some((id: string) => own(provider.modelCapabilities, id) !== undefined)
+}
+
+export function protocolLabel(id: string | undefined, protocols?: Protocol[]): string {
+  if (!id) return ''
+  const hit = protocols?.find((p: Protocol) => p.id === id)
+  if (hit?.label) return hit.label
+  return own(PROTOCOL_LABELS, id) ?? id
+}
+
+export function filterChoiceItems(items: ChoiceItem[], query: string): ChoiceItem[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return items
+  return items.filter((item: ChoiceItem) =>
+    (item.label + ' ' + item.value + ' ' + (item.detail || '')).toLowerCase().includes(q)
+  )
+}
+
+export function filterRouteProviders(providers: Provider[], providerId: string, query: string): Provider[] {
+  const q = query.trim().toLowerCase()
+  const result: Provider[] = []
+  for (let i = 0; i < providers.length; i++) {
+    const p = providers[i]
+    if (providerId && p.id !== providerId) continue
+    const matched = q
+      ? p.models.filter((model: string) => (model + ' ' + p.label).toLowerCase().includes(q))
+      : p.models
+    if (matched.length > 0) {
+      result.push({
+        id: p.id,
+        label: p.label,
+        baseUrl: p.baseUrl,
+        models: matched,
+        apiKeySet: p.apiKeySet,
+        modelOptions: p.modelOptions,
+        modelParameters: p.modelParameters,
+        modelCapabilities: p.modelCapabilities
+      })
+    }
+  }
+  return result
 }
 
 export function providerInput(old: Provider | undefined, label: string, url: string, ids: string,
@@ -130,7 +195,16 @@ export function legacySchema(p: Provider, model: string): Schema {
   const cap = own(p.modelCapabilities, model)
   const temperature: Field = { key: 'temperature', type: 'number', label: '采样温度', minimum: 0, maximum: 2,
     description: '温度越低，措辞通常越稳定。留空使用模型默认值。' }
-  return { protocol: cap?.protocol || 'auto', allowedProtocols: ['auto'], notes: [],
+  const notes: string[] = []
+  if (cap?.temperature) {
+    if (cap.protocol === 'openai-compatible/v1/chat') {
+      notes.push('兼容接口是否采用温度设置，取决于服务商和模型。')
+    }
+    notes.push('当前服务端为旧版兼容模式，仅支持调整采样温度。')
+  } else {
+    notes.push('当前服务端为旧版兼容模式，此模型由服务商控制采样，可在这里测试连接。')
+  }
+  return { protocol: cap?.protocol || 'auto', allowedProtocols: ['auto'], notes,
     fields: cap?.temperature ? [temperature] : [] }
 }
 
@@ -199,7 +273,7 @@ export function labelOf(field: Field, value: string): string {
 export function editField(schema: Schema, draft: Draft, key: string, input: string): Draft {
   const field = schema.fields.find(f => f.key === key)
   if (!field || !visible(field, draft)) return draft
-  const next = { protocol: draft.protocol, values: { ...draft.values } }
+  const next: Draft = { protocol: draft.protocol, values: { ...draft.values } }
   if (input.trim()) {
     next.values[key] = input
     for (const f of schema.fields) {
@@ -207,17 +281,17 @@ export function editField(schema: Schema, draft: Draft, key: string, input: stri
     }
   } else delete next.values[key]
   // Dropping one override can in turn hide another field. Never restore a hidden value.
-  let changed = true
-  while (changed) {
-    changed = false
+  let hasChanged = true
+  while (hasChanged) {
+    hasChanged = false
     for (const f of schema.fields) {
       if (own(next.values, f.key) !== undefined && !visible(f, next)) {
         delete next.values[f.key]
-        changed = true
+        hasChanged = true
       }
     }
   }
-  return next
+  return changed(draft, next) ? next : draft
 }
 
 export function fieldHint(f: Field): string {
@@ -251,7 +325,9 @@ export function evaluate(schema: Schema, draft: Draft): Evaluation {
       (field.type === 'integer' && !Number.isSafeInteger(value)) ||
       (field.minimum !== undefined && value < field.minimum) ||
       (field.maximum !== undefined && value > field.maximum)) {
-      errors.set(key, '请核对' + field.label + '的数值，或留空使用默认值。')
+      errors.set(key, field.type === 'integer'
+        ? '请输入有效的整数，或留空使用默认值。'
+        : '请输入有效的数字，或留空使用默认值。')
       continue
     }
     options[key] = value

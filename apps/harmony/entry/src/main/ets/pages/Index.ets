@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit'
-import { cancelLogin, exchange, login, logout, message, pendingLogin, restore } from '../core/Api'
+import { cancelLogin, exchange, login, logout, message, pendingLogin, RequestError, restore } from '../core/Api'
 import { User } from '../core/Model'
 import { Fold, Columns, returnCode, loginDigits, completePin } from '../core/Policy'
 import { Notice, Registration, titleFor } from '../components/Notice'
@@ -15,6 +15,7 @@ struct Index {
   @State private page: string = ''
   @State private consent: boolean = false
   private from: string = ''
+  private initialized: boolean = false
   private reader: Scroller = new Scroller()
   @State user: User | null = null
   @State pin: string = ''
@@ -31,7 +32,12 @@ struct Index {
     } catch {}
     try {
       this.consent = accepted(this.getUIContext().getHostContext() as common.UIAbilityContext)
-      if (this.consent) this.resume()
+      if (this.consent) {
+        this.resume()
+      } else {
+        this.initialized = true
+        this.consume()
+      }
     } catch (e) { this.warning = message(e as Object) }
   }
 
@@ -39,6 +45,7 @@ struct Index {
     try {
       this.user = restore()
       this.pending = !this.user && pendingLogin()
+      this.initialized = true
       this.consume()
     } catch (e) { this.warning = message(e as Object) }
   }
@@ -77,9 +84,7 @@ struct Index {
   onBackPress(): boolean {
     if (this.page) { this.dismiss(); return true }
     if (this.user) return this.back()
-    if (!this.pending) return false
-    this.cancel()
-    return true
+    return false
   }
 
   private cancel(): void {
@@ -98,10 +103,14 @@ struct Index {
   }
 
   private consume(): void {
-    if (!this.callback || this.busy) return
+    if (!this.callback || this.busy || !this.initialized) return
+    if (this.user || !this.consent) {
+      this.callback = ''
+      return
+    }
+    if (!this.pending) return
     const raw = this.callback
     this.callback = ''
-    if (!this.consent || this.user || !this.pending) return
     const code = returnCode(raw)
     if (code) this.authorize(code)
     else { this.cancel(); this.warning = '登录未完成，请重新授权。' }
@@ -117,6 +126,7 @@ struct Index {
     this.warning = ''
     try {
       if (!code) {
+        this.callback = ''
         await login(this.getUIContext().getHostContext() as common.UIAbilityContext)
         this.pending = true
       } else {
@@ -127,7 +137,13 @@ struct Index {
         this.pin = ''
       }
     } catch (e) {
-      this.warning = code ? '未能登录，请核对登录码或重新登录。' : message(e as Object)
+      if (code) {
+        this.warning = e instanceof RequestError && e.status !== 401
+          ? e.message
+          : '登录码无效、已过期或无法连接，请重新登录。'
+      } else {
+        this.warning = e instanceof RequestError ? e.message : '无法打开登录页，请检查浏览器后重试。'
+      }
     } finally {
       this.busy = false
       this.consume()
@@ -135,26 +151,35 @@ struct Index {
   }
 
   private privacyExit(closed: boolean, clean: boolean): void {
-    this.consent = false
-    this.pin = ''
-    this.pending = false
-    this.callback = ''
-    this.page = ''
-    this.from = ''
-    try { cancelLogin() } catch {}
-    this.exit(closed)
-    this.warning = closed ? (clean ? '围炉账号已注销。' : '围炉账号已注销。本机可能有残留文件，请在系统设置中清除应用数据。') :
-      '已撤回同意并退出本机。未上传的原声仍保留在本机。'
+    try {
+      try { cancelLogin() } catch {}
+      logout(closed)
+    } catch (e) {
+      this.getUIContext().getPromptAction().showToast({ message: message(e as Object) })
+    } finally {
+      this.user = null
+      this.consent = false
+      this.pin = ''
+      this.pending = false
+      this.busy = false
+      this.callback = ''
+      this.page = ''
+      this.from = ''
+      this.back = () => false
+      this.warning = closed ? (clean ? '围炉账号已注销。' : '围炉账号已注销。本机可能有残留文件，请在系统设置中清除应用数据。') :
+        '已撤回同意并退出本机。未上传的原声仍保留在本机。'
+    }
   }
 
   private exit(expired: boolean): void {
     try {
       logout(expired)
+    } catch (e) {
+      this.getUIContext().getPromptAction().showToast({ message: message(e as Object) })
+    } finally {
       this.user = null
       this.back = () => false
       this.warning = expired ? '登录已过期，请重新登录。未上传的录音保留在本机。' : ''
-    } catch (e) {
-      this.getUIContext().getPromptAction().showToast({ message: message(e as Object) })
     }
   }
 

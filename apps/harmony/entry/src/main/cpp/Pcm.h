@@ -65,10 +65,12 @@ struct Scan {
 };
 
 Scan scan(const std::string &dir);
+bool tryFastScan(const std::string &dir, Scan &out);
 std::string preview(const std::string &dir, uint32_t part);
 void markGap(const std::string &dir);
 void checkDuration(const Scan &source, uint32_t expectedMs);
-std::string encode(const std::string &dir, uint32_t expectedMs, std::atomic<uint32_t> &percent);
+std::string encode(const std::string &dir, uint32_t expectedMs, std::atomic<uint32_t> &percent,
+                   const std::atomic<bool> &cancelled);
 
 class Reader {
     File wav;

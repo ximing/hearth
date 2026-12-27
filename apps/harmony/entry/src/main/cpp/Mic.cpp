@@ -59,7 +59,16 @@ void Mic::openAudio(int32_t requestedRate) {
             format == AUDIOSTREAM_SAMPLE_S16LE, "设备无法使用 16 或 48 kHz 单声道输入，录音未开始。");
     downsample = rate == 3 * RATE;
     filter = Decimator{};
-    require(!interrupted && OH_AudioCapturer_Start(audio) == AUDIOSTREAM_SUCCESS, MIC_ERROR);
+    require(!interrupted, MIC_ERROR);
+    accepting = true;
+    if (interrupted) {
+        accepting = false;
+        throw std::runtime_error(MIC_ERROR);
+    }
+    if (OH_AudioCapturer_Start(audio) != AUDIOSTREAM_SUCCESS) {
+        accepting = false;
+        throw std::runtime_error(MIC_ERROR);
+    }
 }
 
 void Mic::start() {
@@ -79,13 +88,13 @@ void Mic::start() {
         try {
             openAudio(RATE);
         } catch (const std::runtime_error &) {
+            accepting = false;
             release();
+            captured = journal.saved.load();
             // Never restart through a system audio interruption.
             if (interrupted) throw;
             openAudio(3 * RATE);
         }
-        accepting = true;
-        if (interrupted) accepting = false;
         worker = std::thread(&Mic::write, this);
     } catch (...) {
         accepting = false;

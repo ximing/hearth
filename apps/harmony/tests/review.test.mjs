@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  canEdit, coverage, lineEdit, scope, titleDecision, titleLimit, titleOf, Transcript, updating,
+  canEdit, coverage, lineEdit, scope, SentenceTracker, titleDecision, titleLimit, titleOf, Transcript, updating,
 } from '../entry/src/main/ets/core/ReviewState.ts'
 
 const owner = { id: 'id', title: '周末', status: 'done', readOnly: false }
@@ -74,4 +74,52 @@ test('speech coverage clips, sorts and deduplicates overlaps without mutating li
   assert.equal(lines[0].startMs, 3500)
   assert.deepEqual(coverage(lines, 0), [])
   assert.deepEqual(coverage([], 3000), [])
+})
+
+test('SentenceTracker matches linear find across overlapping, nested, gapped and boundary timestamps', () => {
+  const linear = (lines, ms) => {
+    if (ms < 0 || !Number.isFinite(ms)) return ''
+    return lines.find((line) => line.startMs <= ms && line.endMs > ms)?.id ?? ''
+  }
+  const overlapping = [
+    { id: 's0', speaker: 'A', startMs: 0, endMs: 10000, text: 'long', memberId: null },
+    { id: 's1', speaker: 'B', startMs: 2000, endMs: 4000, text: 'nested', memberId: null },
+    { id: 's2', speaker: 'A', startMs: 3000, endMs: 12000, text: 'overlap-tail', memberId: null },
+    { id: 's3', speaker: 'B', startMs: 10000, endMs: 10000, text: 'zero-len', memberId: null },
+    { id: 's4', speaker: 'A', startMs: 10000, endMs: 15000, text: 'adjacent', memberId: null },
+    { id: 's5', speaker: 'B', startMs: 18000, endMs: 17000, text: 'inverted', memberId: null },
+    { id: 's6', speaker: 'A', startMs: 20000, endMs: 25000, text: 'after-gap', memberId: null },
+    { id: 's7', speaker: 'B', startMs: 25000, endMs: 30000, text: 'next', memberId: null },
+  ]
+  const tracker = new SentenceTracker(overlapping)
+  const samples = [
+    -1, 0, 1, 1999, 2000, 2500, 3000, 3999, 4000, 9999, 10000, 10500,
+    11999, 12000, 14999, 15000, 16500, 17500, 18000, 19999, 20000, 24999, 25000, 29999, 30000, 35000,
+  ]
+  // Forward sequential scan (exercises lastIdx and lastIdx + 1 fast paths)
+  for (const ms of samples) {
+    assert.equal(tracker.find(ms), linear(overlapping, ms), `forward ms=${ms}`)
+  }
+  // Backward scan and random jumps
+  for (const ms of [...samples].reverse()) {
+    assert.equal(tracker.find(ms), linear(overlapping, ms), `reverse ms=${ms}`)
+  }
+  for (const ms of [25000, 3500, 11000, 0, 15500, 12000, 29999, -5, NaN]) {
+    assert.equal(tracker.find(ms), linear(overlapping, ms), `jump ms=${ms}`)
+  }
+
+  // Unsorted input falls back cleanly and remains equivalent to linear find
+  const unsorted = [
+    { id: 'u1', speaker: 'A', startMs: 5000, endMs: 9000, text: 'later', memberId: null },
+    { id: 'u2', speaker: 'B', startMs: 1000, endMs: 6000, text: 'earlier', memberId: null },
+  ]
+  const unsortedTracker = new SentenceTracker(unsorted)
+  for (const ms of [0, 1000, 4999, 5000, 5500, 6000, 8999, 9000]) {
+    assert.equal(unsortedTracker.find(ms), linear(unsorted, ms), `unsorted ms=${ms}`)
+  }
+
+  // Empty tracker
+  const empty = new SentenceTracker([])
+  assert.equal(empty.find(0), '')
+  assert.equal(empty.find(1000), '')
 })

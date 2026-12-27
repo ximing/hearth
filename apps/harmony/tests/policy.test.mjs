@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Columns, Fold, audience, sameSpace, inviteCode, loginDigits, completePin, returnCode, canMove, eligible, synchronize, timeline } from '../entry/src/main/ets/core/Policy.ts'
+import { Columns, Fold, audience, sameSpace, inviteCode, loginDigits, completePin, returnCode, canMove, eligible, synchronize, holdPrivate, timeline } from '../entry/src/main/ets/core/Policy.ts'
 import { ReminderClock } from '../entry/src/main/ets/core/Reminder.ts'
 import { destinations, remaining, clock } from '../entry/src/main/ets/core/Model.ts'
 
@@ -207,4 +207,29 @@ test('manual return auto-submits only a complete PIN and keeps leading zeroes', 
   assert.equal(loginDigits('０１２３ ４５６７'), pin)
   assert.equal(completePin(loginDigits(pin)), true)
   for (const value of ['012345678', 'a1234567', '', '0123456.']) assert.equal(completePin(loginDigits(value)), false)
+})
+
+test('synchronize and holdPrivate await async persist before advancing network state', async () => {
+  const port = server({
+    async persist(row) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      this.events.push('persisted:' + row.phase)
+    }
+  })
+  await synchronize(item(), port, false)
+  assert.deepEqual(port.events, [
+    'read', 'persisted:creating', ['create', 'family'],
+    'persisted:issued', 'put', 'persisted:confirming', 'complete'
+  ])
+
+  const row = item({ phase: 'issued' })
+  const failPort = server({
+    async persist() {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      throw new Error('async disk full')
+    }
+  })
+  await assert.rejects(holdPrivate(row, failPort), /async disk full/)
+  assert.equal(row.phase, 'held')
+  assert.equal(row.spaceId, null)
 })
