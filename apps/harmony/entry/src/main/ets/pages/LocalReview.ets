@@ -260,6 +260,6 @@ export struct LocalReview {
           if (!this.busy) { link('删除这次录音', () => this.confirm(true), danger) }
         }
       }.padding(23).alignItems(HorizontalAlign.Start).width('100%')
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).backgroundColor('#FCFAF4')
   }
 }

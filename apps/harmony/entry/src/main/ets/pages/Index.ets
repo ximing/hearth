@@ -5,7 +5,7 @@ import { Fold, Columns, returnCode, loginDigits, completePin } from '../core/Pol
 import { Notice, Registration, titleFor } from '../components/Notice'
 import { accepted, remember } from '../core/Privacy'
 import { Home } from './Home'
-import { action, link, note, green, paper, ink, warm } from '../components/Style'
+import { action, backButton, link, note, green, paper, ink, warm, rule } from '../components/Style'
 
 @Entry
 @Component
@@ -206,12 +206,13 @@ struct Index {
 
   @Builder documentView() {
     Column() {
-      Row() {
-        link('‹ 返回', () => this.dismiss())
-        Text(titleFor(this.page)).fontSize(20).fontWeight(FontWeight.Medium).fontColor(ink)
-          .textAlign(TextAlign.Center).layoutWeight(1)
-        Blank().width(64)
-      }.width('100%').padding({ top: 8, bottom: 6 })
+      Stack({ alignContent: Alignment.Start }) {
+        Text(titleFor(this.page)).fontSize(17).fontWeight(FontWeight.Medium).fontColor(ink)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .textAlign(TextAlign.Center).width('100%').padding({ left: 72, right: 72 })
+        backButton(() => this.dismiss())
+      }.height(48).width('100%').padding({ left: 8, right: 8 }).backgroundColor(paper)
+      Divider().color(rule)
       Scroll(this.reader) {
         Column({ space: 19 }) {
           Notice({ page: this.page })
@@ -225,7 +226,7 @@ struct Index {
           }
         }.width('100%').constraintSize({ maxWidth: 600 }).padding({ left: 22, right: 22, top: 12, bottom: 32 })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor(paper)
   }
 
   @Builder welcome() {
@@ -299,6 +300,7 @@ struct Index {
         this.welcome()
       }
     }.width('100%').height('100%').backgroundColor(paper)
+      .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       .onAreaChange((_old: Area, area: Area) => {
         this.available = Number(area.width)
         this.tall = Number(area.height)

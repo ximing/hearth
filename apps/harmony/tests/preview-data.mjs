@@ -46,9 +46,9 @@ function edit(file, pattern, next) {
 }
 
 export function seed(folder, screen) {
-  assert.ok(['app', 'login', 'pin-retry', 'pin-success', 'consent', 'privacy', 'intro', 'home', 'history', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'recording', 'tabletop', 'trifold',
+  assert.ok(['app', 'login', 'pin-retry', 'pin-success', 'consent', 'privacy', 'intro', 'home', 'history', 'mine', 'review', 'transcript', 'setup', 'resize', 'timer', 'paused', 'recording', 'tabletop', 'trifold',
     'parameters', 'choices', 'choices-empty', 'choices-back', 'choices-route', 'choices-edit'].includes(screen),
-    'Expected login, home, history, review, transcript, setup, resize, timer, paused, recording, tabletop, trifold, parameters or choices')
+    'Expected login, home, history, mine, review, transcript, setup, resize, timer, paused, recording, tabletop, trifold, parameters or choices')
   const path = name => join(folder, 'entry/src/main/ets', name)
   const pin = screen === 'pin-retry' || screen === 'pin-success'
   const guest = ['app', 'login', 'consent', 'privacy', 'intro'].includes(screen)
@@ -157,7 +157,7 @@ export function logout(expired: boolean): void {}
     ${ritual ? `this.draft = { title: '周六去湖边散步', memberIds: ['m1', 'm2'], settingsVersion: null }
     this.notice = '个人空间 · 仅自己可见。原声会保存在云端。'
     this.screen = 'ritual'` : ''}
-    this.historyMode = ${review || screen === 'history'}
+    this.activeTab = ${review || screen === 'history' ? "'history'" : screen === 'mine' ? "'mine'" : "'home'"}
     ${review ? "this.review('c0')" : ''}
     ${setup ? `this.setup()
     if (!opened) {

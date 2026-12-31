@@ -899,11 +899,11 @@ export struct Review {
             if (this.tab === 1) {
               this.transcriptList()
             }
-          }.layoutWeight(1).width('100%').contentEndOffset(34)
+          }.layoutWeight(1).width('100%').contentEndOffset(34).backgroundColor('#FCFAF4')
         } else if (!this.error) {
           LoadingProgress().width(40).height(40).color(green).margin({ top: 20 })
         }
       }
-    }.width('100%').height('100%').padding({ left: 18, right: 18, top: 6 })
+    }.width('100%').height('100%').padding({ left: 18, right: 18, top: 6 }).backgroundColor('#FCFAF4')
   }
 }

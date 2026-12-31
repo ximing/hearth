@@ -4,10 +4,10 @@ import { User, Space, Conversation, Member, Services, ProviderInfo, statusLabel,
 import { SettingsData, Provider } from '../core/SettingsModel'
 import { audience, sameSpace, RecordItem, timeline, Fold, Columns } from '../core/Policy'
 import { CancelRegistration, Journal, preference, savePreference } from '../core/Journal'
-import { action, link, heading, note, green, paper, ink, rule, mint, warm, cream, soft } from '../components/Style'
+import { action, backButton, link, heading, note, green, paper, ink, rule, mint, warm, cream, soft } from '../components/Style'
 import { Avatar } from '../components/Avatar'
 import { DialogScope } from '../components/Dialog'
-import { Settings } from './Settings'
+import { Settings, MineTab } from './Settings'
 import { Review } from './Review'
 import { Ritual, permission } from './Ritual'
 import { Spaces } from './Spaces'
@@ -76,11 +76,13 @@ export struct Home {
   @State private spaceIssue: string = ''
   @State private offline: boolean = false
   @State private screen: string = ''
-  @State @Watch('rebuildDerived') private historyMode: boolean = false
+  @State @Watch('rebuildDerived') private activeTab: string = 'home'
   @State @Watch('rebuildDerived') private search: string = ''
   @State @Watch('rebuildDerived') private all: boolean = false
   @State private detail: string = ''
-  @State private section: string = 'mine'
+  @State private section: string = 'family'
+  @State private sectionSeq: number = 0
+  @State private editPerson: Member | null = null
   @State private settingsTitle: string = '我的'
   @State private topic: string = ''
   @State private selected: string[] = []
@@ -260,10 +262,11 @@ export struct Home {
   }
 
   private rebuildDerived(): void {
-    const showAll = this.historyMode && this.all
+    const history = this.activeTab === 'history'
+    const showAll = history && this.all
     const list = timeline(this.local, this.remote, this.spaceId, showAll)
     let nextRecords: Conversation[]
-    if (!this.historyMode) {
+    if (!history) {
       nextRecords = list.slice(0, 2)
     } else {
       const q = this.search.trim().toLowerCase()
@@ -317,7 +320,7 @@ export struct Home {
       return true
     }
     if (this.scopeOpen) { this.scopeOpen = false; return true }
-    if (this.historyMode) { this.historyMode = false; return true }
+    if (this.activeTab !== 'home') { this.activeTab = 'home'; return true }
     return false
   }
 
@@ -326,12 +329,23 @@ export struct Home {
     else proceed()
   }
 
-  private tabTo(history: boolean): void {
+  private tabTo(target: string): void {
+    if (this.preparing || this.screen === 'ritual') return
     this.navigate(() => {
       this.scopeOpen = false
-      this.historyMode = history
+      this.activeTab = target
       this.show('')
       this.refresh()
+    })
+  }
+
+  private openSettings(section: string, nested: boolean = false, member?: Member): void {
+    if (this.preparing || this.screen === 'ritual') return
+    this.navigate(() => {
+      this.section = section
+      this.editPerson = member ?? null
+      this.sectionSeq++
+      this.show('settings', nested)
     })
   }
 
@@ -837,7 +851,7 @@ export struct Home {
 
   private rowMeta(row: Conversation): string {
     const scopeText = row.readOnly
-      ? ((this.historyMode && this.all && row.spaceName ? row.spaceName + ' · ' : '') +
+      ? ((this.activeTab === 'history' && this.all && row.spaceName ? row.spaceName + ' · ' : '') +
         (row.ownerName || '对方') + '发起 · 只读')
       : (row.spaceName || '个人空间')
     return clock(row.durationMs / 1000) + ' · ' + scopeText + ' · ' + this.label(row)
@@ -847,7 +861,7 @@ export struct Home {
     const local = this.item(row.id)
     return row.id + '|' + row.updatedAt + '|' + row.status + '|' + (row.title || '') + '|' +
       (row.spaceId || '') + '|' + (row.spaceName || '') + '|' + (row.readOnly ? '1' : '0') + '|' +
-      (row.ownerName || '') + '|' + row.durationMs + '|' + (this.historyMode && this.all ? '1' : '0') + '|' +
+      (row.ownerName || '') + '|' + row.durationMs + '|' + (this.activeTab === 'history' && this.all ? '1' : '0') + '|' +
       (local ? local.state + '|' + local.phase + '|' + (local.gap ? '1' : '0') : '')
   }
 
@@ -988,52 +1002,70 @@ export struct Home {
 
   @Builder list() {
     Column() {
-      Refresh({ refreshing: $$this.pulling }) {
+      if (this.activeTab === 'mine') {
         Scroll() {
-          Column({ space: 12 }) {
-            Row({ space: 8 }) {
-              Image($r('app.media.mark')).width(31).height(31)
-              heading(this.historyMode ? '对话回顾' : '围炉')
-              Blank()
-              if (!this.historyMode) { Text(this.dateLabel()).fontColor(soft).fontSize(13) }
-              else { link(this.all ? '全部空间 ▾' : '当前空间 ▾', () => { this.all = !this.all }) }
-            }.width('100%').height(40)
-            if (!this.historyMode) {
-              this.intro()
-            } else {
-              Search({ value: this.search, placeholder: '搜索话题、日期' }).height(44).backgroundColor(Color.White)
-                .onChange((v: string) => { this.search = v })
-              if (!this.all) { this.scope(false) }
-            }
-            if (this.offline) { note('暂时离线，仍可录音。联网后下拉刷新。', warm) }
-            if (this.issue) { note(this.issue, warm) }
-            if (this.info) { note(this.info, warm) }
-            if (!this.historyMode) {
-              Row() {
-                Text('最近的对话').fontFamily('HearthSerif').fontSize(20).fontWeight(FontWeight.Bold).fontColor(ink)
+          MineTab({
+            user: this.accountUser,
+            members: this.members,
+            spaceName: this.current()?.name || '个人空间',
+            cfg: this.cfg,
+            accountPhoto: this.userPhotoId || null,
+            syncing: this.syncing,
+            activeSection: this.screen === 'spaces' ? 'spaces' : this.screen === 'settings' ? this.section : '',
+            showActive: this.layout.list > 0,
+            onPhotoChange: (photoId: string) => { this.applyPhoto(photoId) },
+            onRefresh: () => this.refresh(true),
+            onOpenSection: (section: string, member?: Member) => this.openSettings(section, false, member),
+            onSpaces: () => this.navigate(() => this.show('spaces')),
+            onLogout: () => this.onExit(false)
+          })
+        }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
+      } else {
+        Refresh({ refreshing: $$this.pulling }) {
+          Scroll() {
+            Column({ space: 12 }) {
+              Row({ space: 8 }) {
+                Image($r('app.media.mark')).width(31).height(31)
+                heading(this.activeTab === 'history' ? '对话回顾' : '围炉')
                 Blank()
-                link('查看全部 ›', () => this.tabTo(true))
-              }.width('100%')
-            }
-            Column({ space: 3 }) {
-              ForEach(this.cachedRecords, (row: Conversation) => { this.row(row) },
-                (row: Conversation) => this.recordKey(row))
-              if (!this.cachedRecords.length) {
-                note(this.syncing ? '正在查找对话…' : this.search && this.historyMode ? '没有匹配的对话' : '第一次围炉后，可以在这里回听。')
+                if (this.activeTab !== 'history') { Text(this.dateLabel()).fontColor(soft).fontSize(13) }
+                else { link(this.all ? '全部空间 ▾' : '当前空间 ▾', () => { this.all = !this.all }) }
+              }.width('100%').height(40)
+              if (this.activeTab !== 'history') {
+                this.intro()
+              } else {
+                Search({ value: this.search, placeholder: '搜索话题、日期' }).height(44).backgroundColor(Color.White)
+                  .onChange((v: string) => { this.search = v })
+                if (!this.all) { this.scope(false) }
               }
-            }.width('100%')
-          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 19, right: 19, top: 14, bottom: 24 })
-        }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top)
-      }.layoutWeight(1).onRefreshing(() => this.refresh(true))
+              if (this.offline) { note('暂时离线，仍可录音。联网后下拉刷新。', warm) }
+              if (this.issue) { note(this.issue, warm) }
+              if (this.info) { note(this.info, warm) }
+              if (this.activeTab !== 'history') {
+                Row() {
+                  Text('最近的对话').fontFamily('HearthSerif').fontSize(20).fontWeight(FontWeight.Bold).fontColor(ink)
+                  Blank()
+                  link('查看全部 ›', () => this.tabTo('history'))
+                }.width('100%')
+              }
+              Column({ space: 3 }) {
+                ForEach(this.cachedRecords, (row: Conversation) => { this.row(row) },
+                  (row: Conversation) => this.recordKey(row))
+                if (!this.cachedRecords.length) {
+                  note(this.syncing ? '正在查找对话…' : this.search && this.activeTab === 'history' ? '没有匹配的对话' : '第一次围炉后，可以在这里回听。')
+                }
+              }.width('100%')
+            }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 19, right: 19, top: 14, bottom: 24 })
+          }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top)
+        }.layoutWeight(1).onRefreshing(() => this.refresh(true))
+      }
       Divider().color(rule)
       Row() {
-        this.tab('围炉', $r('sys.symbol.flame'), this.screen !== 'settings' && !this.historyMode, () => this.tabTo(false))
-        this.tab('回顾', $r('sys.symbol.clock'), this.screen !== 'settings' && this.historyMode, () => this.tabTo(true))
-        this.tab('我的', $r('sys.symbol.person'), this.screen === 'settings', () => {
-          if (this.screen !== 'settings') { this.section = 'mine'; this.show('settings') }
-        })
-      }.height(62).width('100%').backgroundColor(Color.White)
-    }.height('100%').width('100%')
+        this.tab('围炉', $r('sys.symbol.flame'), this.activeTab === 'home', () => this.tabTo('home'))
+        this.tab('回顾', $r('sys.symbol.clock'), this.activeTab === 'history', () => this.tabTo('history'))
+        this.tab('我的', $r('sys.symbol.person'), this.activeTab === 'mine', () => this.tabTo('mine'))
+      }.height(62).width('100%').backgroundColor(paper)
+    }.height('100%').width('100%').backgroundColor(paper)
   }
 
   @Builder tab(label: string, symbol: Resource, selected: boolean, tap: () => void) {
@@ -1052,13 +1084,13 @@ export struct Home {
         Row() {
           Text('在场的家人').fontSize(18).fontColor(ink).fontWeight(FontWeight.Bold)
           Blank()
-          link('管理成员 ›', () => { this.section = 'family'; this.show('settings', true) })
+          link('管理成员 ›', () => this.openSettings('family', true))
         }.width('100%')
         if (!this.members.length) {
           Row({ space: 8 }) {
             note('还没有添加家庭成员。')
             Blank()
-            link('+ 添加家人', () => { this.section = 'family'; this.show('settings', true) })
+            link('+ 添加家人', () => this.openSettings('family', true))
           }.width('100%').padding({ left: 12, right: 6, top: 6, bottom: 6 })
             .backgroundColor(Color.White).borderRadius(14).border({ width: 1, color: rule })
         } else {
@@ -1120,6 +1152,8 @@ export struct Home {
         user: this.accountUser,
         members: this.members,
         initialSection: this.section,
+        initialMember: this.editPerson,
+        sectionSeq: this.sectionSeq,
         spaceName: this.current()?.name || '个人空间',
         onTitle: (title: string) => { this.settingsTitle = title },
         onMembersChange: (members: Member[]) => { this.setMembersIfChanged(members) },
@@ -1184,7 +1218,7 @@ export struct Home {
           onClose: () => { this.childBack = () => false; this.back() },
           fallbackPrivate: this.fallback.includes(this.detail),
           onTopic: (id: string, topic: string) => this.renamed(id, topic),
-          onSettings: (section: string) => { this.section = section; this.show('settings', true) },
+          onSettings: (section: string) => this.openSettings(section, true),
           onSpaces: () => this.show('spaces', true),
           setBack: (handler: () => boolean) => { this.childBack = handler }
         })
@@ -1193,11 +1227,11 @@ export struct Home {
       Column({ space: 16 }) {
         Image($r('app.media.ritual')).width('100%').aspectRatio(1.8).objectFit(ImageFit.Cover).borderRadius(26)
         heading('此刻，想和谁聊一聊？')
-        note('从左侧选择对话回听，或邀请家人坐下来聊聊。')
-        if (this.historyMode) {
+        note(this.activeTab === 'mine' ? '从左侧选择设置项，或邀请家人坐下来聊聊。' : '从左侧选择对话回听，或邀请家人坐下来聊聊。')
+        if (this.activeTab !== 'home') {
           action('开始一次围炉', () => this.setup(), this.ready && !this.exportLabel())
         } else {
-          link('查看全部对话 ›', () => { this.historyMode = true })
+          link('查看全部对话 ›', () => { this.activeTab = 'history' })
         }
       }.width('100%').constraintSize({ maxWidth: 480 }).padding(24)
     }
@@ -1248,16 +1282,17 @@ export struct Home {
         .backgroundColor(rule).visibility(this.layout.gap ? Visibility.Visible : Visibility.None)
       Column() {
         if (this.screen) {
-          Row() {
-            link('‹ 返回', () => this.back())
-            Blank()
-            Text(this.titleBar()).fontColor(ink).fontSize(17).fontWeight(FontWeight.Medium)
-            Column().width(65)
-          }.height(48).width('100%').padding({ left: 8, right: 8 })
+          Stack({ alignContent: Alignment.Start }) {
+            Text(this.titleBar())
+              .fontColor(ink).fontSize(17).fontWeight(FontWeight.Medium)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .textAlign(TextAlign.Center).width('100%').padding({ left: 72, right: 72 })
+            backButton(() => this.back())
+          }.height(48).width('100%').padding({ left: 8, right: 8 }).backgroundColor(paper)
           Divider().color(rule)
         }
         Stack() { this.content() }.layoutWeight(1).width('100%').constraintSize({ maxWidth: 880 })
-      }.flexGrow(1).flexBasis(0).alignSelf(ItemAlign.Stretch)
+      }.flexGrow(1).flexBasis(0).alignSelf(ItemAlign.Stretch).backgroundColor(paper)
         .visibility(this.layout.list || this.screen ? Visibility.Visible : Visibility.None)
       if (this.layout.extra) {
         Column().width(this.layout.stacked ? '100%' : this.layout.extraGap)

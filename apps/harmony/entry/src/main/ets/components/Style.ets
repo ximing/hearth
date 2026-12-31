@@ -22,6 +22,14 @@ export function link(label: string, tap: () => void, color: string = green) {
 }
 
 @Builder
+export function backButton(tap: () => void) {
+  Button({ type: ButtonType.Circle, stateEffect: true }) {
+    SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([ink])
+  }.width(36).height(36).padding(0).backgroundColor(Color.White)
+    .accessibilityText('返回').onClick(tap)
+}
+
+@Builder
 export function heading(label: string) {
   Text(label).fontFamily('HearthSerif').fontSize(24).fontWeight(FontWeight.Bold).fontColor(ink).lineHeight(36)
 }

@@ -13,6 +13,7 @@ export default class EntryAbility extends UIAbility {
       hide()
     } else if (event === window.WindowStageEventType.ACTIVE || event === window.WindowStageEventType.RESUMED) {
       AppStorage.setOrCreate('hearth.active', true)
+      this.paintBars()
     }
   }
 
@@ -86,13 +87,32 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void { AppStorage.setOrCreate('hearth.active', true) }
   onBackground(): void { hide() }
 
+  // Six-digit colors are read as fully transparent. The platform default is #66000000.
+  private paintBars(): void {
+    const win = this.main
+    if (!win) return
+    const paper = '#FFFCFAF4'
+    const ink = '#FF203C34'
+    try { win.setWindowBackgroundColor(paper) } catch {}
+    win.setWindowSystemBarProperties({
+      statusBarColor: paper,
+      navigationBarColor: paper,
+      statusBarContentColor: ink,
+      navigationBarContentColor: ink,
+      isStatusBarLightIcon: false,
+      isNavigationBarLightIcon: false
+    }).catch(() => {})
+  }
+
   async onWindowStageCreate(stage: window.WindowStage): Promise<void> {
     this.stage = stage
     this.main = stage.getMainWindowSync()
     try { stage.on('windowStageEvent', this.onStageEvent) } catch {}
     try { await this.main.setWindowLayoutFullScreen(false) } catch {}
+    this.paintBars()
     this.preMeasure()
     await stage.loadContent('pages/Index')
+    this.paintBars()
     try {
       if (display.isFoldable()) {
         this.measure()

@@ -5,7 +5,7 @@ import { Notice, Registration } from '../components/Notice'
 import { DialogScope } from '../components/Dialog'
 import { ModelChoice } from '../components/ModelChoice'
 import { api, CancelToken, message, RequestError } from '../core/Api'
-import { User, Member } from '../core/Model'
+import { User, Member, Services } from '../core/Model'
 import { Avatar, AvatarEditor } from '../components/Avatar'
 import {
   SettingsData, Route, Protocol, Provider, Field, Schema, SchemaRequest, Draft, Evaluation, ChoiceItem,
@@ -44,6 +44,128 @@ const titles: Record<string, string> = {
   'mine': '我的', 'family': '家庭成员', 'member': '成员档案', 'speech': '语音转写',
   'ai': '总结模型', 'provider': '供应商设置', 'parameters': '模型参数与协议', 'route': '选择总结模型'
 }
+@Component
+export struct MineTab {
+  @Prop user: User
+  @Prop members: Member[]
+  @Prop spaceName: string = '个人空间'
+  @Prop cfg: Services | null = null
+  @Prop accountPhoto: string | null = null
+  @Prop syncing: boolean = false
+  @Prop activeSection: string = ''
+  @Prop showActive: boolean = false
+  onPhotoChange: (photoId: string) => void = () => {}
+  onRefresh: () => void = () => {}
+  onOpenSection: (section: string, member?: Member) => void = () => {}
+  onSpaces: () => void = () => {}
+  onLogout: () => void = () => {}
+  @State private busy: boolean = false
+  @State private error: string = ''
+  @State private panelWidth: number = 0
+  private alive: boolean = true
+
+  aboutToDisappear(): void {
+    this.alive = false
+  }
+
+  private async savePhoto(photo: string | null): Promise<void> {
+    if (!this.alive || this.busy) throw new RequestError(409, '请稍后重试。')
+    this.busy = true
+    this.error = ''
+    try {
+      const body: PhotoInput = { photo: photo }
+      const result = await api<PhotoResult>('/api/me/photo', 'PUT', body)
+      if (!this.alive) return
+      this.onPhotoChange(result.photoId || '')
+      this.onRefresh()
+    } catch (e) {
+      if (this.alive) this.error = message(e)
+      throw e as Error
+    } finally {
+      if (this.alive) this.busy = false
+    }
+  }
+
+  private confirmLogout(): void {
+    if (!this.alive) return
+    this.getUIContext().showAlertDialog({
+      title: '退出当前账号？', message: '重新登录该账号后，才能继续上传未完成的录音。',
+      primaryButton: { value: '取消', fontColor: soft, action: () => {} },
+      secondaryButton: { value: '退出登录', fontColor: danger, action: () => { if (this.alive) this.onLogout() } }
+    })
+  }
+
+  private highlighted(group: string[]): boolean {
+    return this.showActive && group.includes(this.activeSection)
+  }
+
+  build() {
+    Column({ space: 15 }) {
+      if (this.error) {
+        Text(this.error).width('100%').fontSize(14).fontColor(danger).padding(12).backgroundColor('#FBE7E2')
+          .borderRadius(12)
+      }
+      Row({ space: 14 }) {
+        AvatarEditor({ name: this.user.name || '我', photoId: this.accountPhoto,
+          onCommit: (data: string | null) => this.savePhoto(data) })
+        Column({ space: 6 }) {
+          Text(this.user.name || '我的围炉').fontSize(25).fontFamily('HearthSerif').fontWeight(FontWeight.Bold)
+            .fontColor(ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.user.email || '围炉账号已登录').fontSize(13).fontColor(soft)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (this.panelWidth >= 380) {
+          Image($r('app.media.flower')).width(92).height(106).objectFit(ImageFit.Contain)
+        }
+      }.width('100%').constraintSize({ minHeight: 108 })
+      SectionLabel('家人与空间')
+      Column() {
+        Row({ space: 8 }) {
+          Text('家庭成员').fontSize(16).fontWeight(FontWeight.Medium)
+            .fontColor(this.highlighted(['family', 'member']) ? green : ink).layoutWeight(1)
+          if (this.members.length) {
+            ForEach(this.members.slice(0, 3), (m: Member) => {
+              Avatar({ diameter: 32, memberId: m.id, name: m.name, avatar: m.avatar, color: m.color, photoId: m.photoId })
+                .onClick(() => this.onOpenSection('member', m))
+            }, (m: Member) => m.id + '|' + m.name + '|' + (m.photoId || ''))
+            if (this.members.length > 3) {
+              Text('+' + (this.members.length - 3)).fontSize(13).fontColor(soft)
+            }
+          } else {
+            Text('添加家人').fontSize(13).fontColor(soft)
+          }
+          Text('›').fontColor(soft).fontSize(21)
+        }.width('100%').constraintSize({ minHeight: 60 }).onClick(() => this.onOpenSection('family'))
+        Divider().color(line)
+        OptionRow({ label: '共同空间', detail: this.spaceName, active: this.highlighted(['spaces']),
+          tap: () => this.onSpaces() })
+      }.settingsPanel()
+      SectionLabel('转写与总结')
+      if (this.cfg) {
+        Column() {
+          OptionRow({ label: '语音转写', detail: this.cfg.speechConfigured ? '通义听悟 · 已配置' : '配置个人听悟项目',
+            active: this.highlighted(['speech']), tap: () => this.onOpenSection('speech') })
+          Divider().color(line)
+          OptionRow({ label: '总结模型', detail: this.cfg.route?.model || '选择供应商与模型',
+            active: this.highlighted(['ai', 'provider', 'route', 'parameters']), tap: () => this.onOpenSection('ai') })
+        }.settingsPanel()
+      } else if (!this.syncing) {
+        Action({ label: '重新加载设置', quiet: true, tap: () => this.onRefresh() })
+      }
+      Note('个人空间仅自己可见。只有选入共同空间的对话才会分享。家庭成员档案用于标注发言，围炉不注册声纹。')
+      Column() {
+        OptionRow({ label: '隐私与账号', detail: '政策、撤回与注销', active: this.highlighted(['safety', 'erase']),
+          tap: () => this.onOpenSection('safety') })
+        Divider().color(line)
+        OptionRow({ label: '关于围炉', detail: '使用帮助与反馈', active: this.highlighted(['about']),
+          tap: () => this.onOpenSection('about') })
+      }.settingsPanel()
+      Action({ label: '退出登录', remove: true, tap: () => this.confirmLogout() })
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 19, right: 19, top: 14, bottom: 28 })
+      .backgroundColor(paper)
+      .onAreaChange((_old: Area, next: Area) => { this.panelWidth = Number(next.width) })
+  }
+}
+
 const defaultTitle = (_title: string): void => {}
 const defaultMembersChange = (_members: Member[]): void => {}
 const defaultConfigChange = (_config: SettingsData): void => {}
@@ -55,6 +177,8 @@ export struct Settings {
   @Prop user: User
   @Prop members: Member[]
   @Prop initialSection: string = 'mine'
+  @Prop initialMember: Member | null = null
+  @Prop @Watch('sectionChanged') sectionSeq: number = 0
   @Prop spaceName: string = '个人空间'
   onTitle: (title: string) => void = defaultTitle
   onMembersChange: (members: Member[]) => void = defaultMembersChange
@@ -111,6 +235,7 @@ export struct Settings {
 
   aboutToAppear(): void {
     this.section = this.initialSection
+    this.applyInitialMember()
     this.accountPhoto = this.user.photoId || null
     try {
       const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
@@ -138,6 +263,22 @@ export struct Settings {
 
   private emitTitle(page: string): void {
     this.onTitle(titles[page] || titles['mine'])
+  }
+
+  private applyInitialMember(): void {
+    if (this.initialSection === 'member' && this.initialMember) {
+      this.person = {
+        id: this.initialMember.id, color: this.initialMember.color, name: this.initialMember.name,
+        avatar: this.initialMember.avatar, photoId: this.initialMember.photoId
+      }
+    }
+  }
+
+  private sectionChanged(): void {
+    if (!this.alive) return
+    this.applyInitialMember()
+    this.setBack(() => this.handleBack())
+    this.navigate(this.initialSection)
   }
 
   private dismissKeyboard(): void {
@@ -205,7 +346,8 @@ export struct Settings {
     else if (this.section === 'member') this.navigate('family')
     else if (this.section === 'erase') this.navigate('safety')
     else if (['terms', 'privacy', 'support'].includes(this.section)) this.navigate(this.noticeParent)
-    else this.navigate('mine')
+    else if (this.initialSection === 'mine') this.navigate('mine')
+    else return false
     return true
   }
 
@@ -328,6 +470,10 @@ export struct Settings {
         this.members = id ? this.members.map((m: Member) => m.id === id ? saved : m) : this.members.concat(saved)
       }
       this.notifyMembers(this.members)
+      if (this.initialSection === 'member') {
+        this.onClose()
+        return
+      }
       this.navigate('family')
     })
   }
@@ -1267,17 +1413,18 @@ struct OptionRow {
   @Prop label: string
   @Prop detail: string = ''
   @Prop checked: boolean = false
+  @Prop active: boolean = false
   tap: () => void = () => {}
 
   build() {
     Row({ space: 10 }) {
       Column({ space: 5 }) {
-        Text(this.label).fontColor(this.checked ? green : ink).fontSize(16).fontWeight(FontWeight.Medium)
+        Text(this.label).fontColor(this.checked || this.active ? green : ink).fontSize(16).fontWeight(FontWeight.Medium)
         if (this.detail) {
           Text(this.detail).fontColor(soft).fontSize(13).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Text(this.checked ? '✓' : '›').fontColor(this.checked ? green : soft).fontSize(21)
+      Text(this.checked ? '✓' : '›').fontColor(this.checked || this.active ? green : soft).fontSize(21)
     }.constraintSize({ minHeight: 57 }).padding({ top: 12, bottom: 12 }).width('100%').onClick(() => this.tap())
   }
 }
