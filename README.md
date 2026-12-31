@@ -4,7 +4,9 @@
 
 围炉是一款家庭沟通应用，提供 Android 版和原生 HarmonyOS 工程。手机负责倒计时、录音和回放。服务端保存原声，按发起人的配置在会后完成转写与总结。每次对话单独确认说话人，家庭成员无需注册声纹。
 
-[下载 Android ARM64 正式版](https://github.com/ximing/hearth/releases/latest) · [鸿蒙原生版与预览](apps/harmony/README.md) · [服务状态](https://hearth.aimo.plus/health) · [安装、验签与发布](docs/RELEASE.md)
+**[下载围炉 Android 版（ARM64）](https://hearth.aimo.plus/)** · [鸿蒙原生版与预览](apps/harmony/README.md) · [对话与回听图集](https://ximing.ren/works/hearth/) · [安装、验签与发布](docs/RELEASE.md)
+
+上面的下载入口会跳到 [GitHub 最新发行版](https://github.com/ximing/hearth/releases/latest)。使用手机开始对话。[服务状态](https://hearth.aimo.plus/health)只用于检查后端是否在线。
 
 ## 使用
 
